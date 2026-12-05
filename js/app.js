@@ -11,7 +11,6 @@ const THEME_KEY = 'wakuwaku-memo:theme';
 // 本体データの形式・キーは従来どおりなので、既存のメモはそのまま引き継がれる。
 const UI_KEY = 'wakuwaku-memo:ui-v1';
 const EXPORT_KEY = 'wakuwaku-memo:lastExport';
-const PARTY_SIZE = 4;
 const BOND_SCOPES = ['race', 'hit', 'type'];
 
 const $ = (sel, el = document) => el.querySelector(sel);
@@ -24,22 +23,11 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 /* ---------- 状態 ---------- */
 
 function defaultState() {
-  return { version: 1, settings: { slotCount: 3, hiddenFruits: [] }, characters: [], customFruits: [], parties: [], bank: [], accounts: [] };
+  return { version: 1, settings: { slotCount: 3, hiddenFruits: [] }, characters: [], customFruits: [], bank: [], accounts: [] };
 }
 
 function emptyPlan() {
   return { fruitId: '', target: '', current: '', status: 'todo' };
-}
-
-function newParty(name) {
-  return {
-    id: uid(),
-    name: name || '新しいパーティ',
-    quest: '',
-    memo: '',
-    members: Array.from({ length: PARTY_SIZE }, () => ({ charId: null, plans: [] })),
-    updatedAt: Date.now()
-  };
 }
 
 const gradeOk = (g) => (DATA.grades.includes(g) ? g : '');
@@ -80,7 +68,7 @@ function normalize(raw) {
       id: String(c.id),
       name: String(c.name ?? '').slice(0, 40) || '名前なし',
       race: String(c.race ?? '').slice(0, 20),
-      // 種族・撃種・戦型はパーティの相性判定にだけ使うので、空欄でもよい
+      // 種族・撃種・戦型はメモ用。空欄でもよい
       hit: DATA.hits.includes(c.hit) ? c.hit : '',
       type: DATA.types.includes(c.type) ? c.type : '',
       memo: String(c.memo ?? '').slice(0, 300),
@@ -90,7 +78,7 @@ function normalize(raw) {
       count: Math.min(99, Math.max(1, Math.floor(Number(c.count)) || 1)), // 持っている数
       done: !!c.done, // 厳選完了
       doneAt: Number(c.doneAt) || 0,
-      // パーティに入れずに、キャラ単体で狙う実
+      // キャラで狙う実
       plans: (Array.isArray(c.plans) ? c.plans : []).slice(0, 4).map(cleanPlan)
     }));
 
@@ -108,23 +96,19 @@ function normalize(raw) {
 
   const charIds = new Set(s.characters.map((c) => c.id));
 
-  s.parties = (Array.isArray(raw.parties) ? raw.parties : [])
-    .filter((p) => p && typeof p === 'object' && p.id)
-    .map((p) => {
-      const party = newParty();
-      party.id = String(p.id);
-      party.name = String(p.name ?? '').slice(0, 40) || '名前なしのパーティ';
-      party.quest = String(p.quest ?? '').slice(0, 60);
-      party.memo = String(p.memo ?? '').slice(0, 1000);
-      party.updatedAt = Number(p.updatedAt) || Date.now();
-      const members = Array.isArray(p.members) ? p.members : [];
-      party.members = Array.from({ length: PARTY_SIZE }, (_, i) => {
-        const m = members[i] || {};
-        const plans = (Array.isArray(m.plans) ? m.plans : []).slice(0, 4).map(cleanPlan);
-        return { charId: charIds.has(m.charId) ? m.charId : null, plans };
-      });
-      return party;
-    });
+  // 旧版のパーティの枠で狙っていた実は、キャラの狙う実へまとめて引き継ぐ（パーティ機能は廃止）
+  const charMap = new Map(s.characters.map((c) => [c.id, c]));
+  for (const p of (Array.isArray(raw.parties) ? raw.parties : [])) {
+    for (const m of (Array.isArray(p?.members) ? p.members : [])) {
+      const c = charMap.get(m?.charId);
+      if (!c) continue;
+      for (const pl of (Array.isArray(m.plans) ? m.plans : []).map(cleanPlan)) {
+        if (!pl.fruitId || c.plans.filter((x) => x.fruitId).length >= 4) continue;
+        if (c.plans.some((x) => x.fruitId === pl.fruitId)) continue;
+        c.plans = c.plans.filter((x) => x.fruitId).concat(pl);
+      }
+    }
+  }
 
   // わくわくバンクに入れている実
   s.bank = (Array.isArray(raw.bank) ? raw.bank : [])
@@ -157,7 +141,6 @@ let saveTimer = null;
 let charQuery = '';   // キャラ画面の検索文字
 let charSort = 'smart'; // smart | name | remaining | near
 let bankQuery = '';   // バンク画面の検索文字
-let partyQuery = '';  // パーティ画面の検索文字
 let addOpen = null;   // キャラ追加フォームの開閉（null = キャラが0体なら開く）
 
 function loadUiCompact() {
@@ -204,7 +187,6 @@ document.addEventListener('visibilitychange', () => {
 const allFruits = () => DATA.fruits.concat(state.customFruits);
 const fruitById = (id) => allFruits().find((f) => f.id === id) || null;
 const charById = (id) => (id ? state.characters.find((c) => c.id === id) || null : null);
-const partyById = (id) => state.parties.find((p) => p.id === id) || null;
 const normType = (t) => String(t || '').replace(/^超/, '');
 const gradeRank = (g) => {
   const i = DATA.grades.indexOf(g);
@@ -225,162 +207,12 @@ function attrOf(c, scope) {
   return '';
 }
 
-// パーティの枠・キャラ単体のどちらにも使う（どちらも .plans を持つ）
-function plansOf(member) {
-  if (!Array.isArray(member.plans)) member.plans = [];
-  const n = state.settings.slotCount;
-  while (member.plans.length < n) member.plans.push(emptyPlan());
-  return member.plans.slice(0, n);
-}
-
-function touch(party) {
-  party.updatedAt = Date.now();
-  save();
-}
-
-/* ---------- 相性の判定 ---------- */
-
-function analyze(party) {
-  const chars = party.members.map((m) => charById(m.charId));
-  const groups = { race: {}, hit: {}, type: {} };
-  chars.forEach((c, i) => {
-    if (!c) return;
-    for (const s of BOND_SCOPES) {
-      const v = attrOf(c, s);
-      if (!v) continue;
-      (groups[s][v] ||= []).push(i);
-    }
-  });
-
-  const reach = (i, scope) => {
-    const c = chars[i];
-    if (!c) return 0;
-    return (groups[scope][attrOf(c, scope)] || []).length;
-  };
-
-  const notes = {};
-  const addNote = (i, k, level, text) => {
-    (notes[`${i}-${k}`] ||= []).push({ level, text });
-  };
-  const who = (it, self) => (it.i === self.i ? 'このキャラの別の枠' : (it.c?.name || `${it.i + 1}体目`));
-
-  const items = [];
-  party.members.forEach((m, i) => {
-    plansOf(m).forEach((p, k) => {
-      const f = p.fruitId ? fruitById(p.fruitId) : null;
-      if (f) items.push({ i, k, p, f, c: chars[i] });
-    });
-  });
-
-  // 絆系：同じ名前の実を、同じ種族/撃種/戦型どうしで持つと重ならない
-  const bondMap = {};
-  for (const it of items) {
-    if (!BOND_SCOPES.includes(it.f.scope) || !it.c) continue;
-    const key = `${it.f.id}|${attrOf(it.c, it.f.scope)}`;
-    (bondMap[key] ||= []).push(it);
-  }
-  for (const list of Object.values(bondMap)) {
-    if (list.length < 2) continue;
-    for (const it of list) {
-      const others = list.filter((o) => o !== it).map((o) => who(o, it)).join('、');
-      addNote(it.i, it.k, 'warn',
-        `${others}も「${it.f.short}」。${attrOf(it.c, it.f.scope)}どうしでは重ならず、等級の高い1つ分しか効きません`);
-    }
-  }
-
-  // クエスト全体の実：パーティ内で重ならない
-  const questMap = {};
-  for (const it of items) {
-    if (it.f.scope === 'quest') (questMap[it.f.id] ||= []).push(it);
-  }
-  for (const list of Object.values(questMap)) {
-    if (list.length < 2) continue;
-    for (const it of list) {
-      const others = list.filter((o) => o !== it).map((o) => who(o, it)).join('、');
-      addNote(it.i, it.k, 'warn', `${others}も「${it.f.short}」。クエスト全体の実は重ならず、1つ分しか効きません`);
-    }
-  }
-
-  // 自分のみの実：同じキャラに同じ実を2つつけても1つ分（一撃失心だけは例外）
-  const selfMap = {};
-  for (const it of items) {
-    if (it.f.scope !== 'self' || it.f.id === 'shisshin') continue;
-    (selfMap[`${it.i}|${it.f.id}`] ||= []).push(it);
-  }
-  for (const list of Object.values(selfMap)) {
-    if (list.length < 2) continue;
-    for (const it of list) addNote(it.i, it.k, 'warn', `同じキャラに「${it.f.short}」が2つ。効くのは等級の高い1つだけです`);
-  }
-
-  // 絆系が自分にしか届かない場合の補足
-  const memberCount = chars.filter(Boolean).length;
-  for (const it of items) {
-    if (!BOND_SCOPES.includes(it.f.scope) || !it.c) continue;
-    if (memberCount >= 2 && reach(it.i, it.f.scope) === 1) {
-      addNote(it.i, it.k, 'info', `この編成では${DATA.scopes[it.f.scope]}が他にいないので、自分にだけ効きます`);
-    }
-  }
-
-  return { chars, groups, reach, notes, items, memberCount };
-}
-
-// 編成全体のヒント
-function partyHints(party, a) {
-  const hints = [];
-  if (a.memberCount === 0) return hints;
-
-  for (const scope of BOND_SCOPES) {
-    const entries = Object.entries(a.groups[scope]).filter(([, idx]) => idx.length >= 2)
-      .sort((x, y) => y[1].length - x[1].length);
-    for (const [value, idx] of entries) {
-      const attackers = a.items.filter((it) => it.f.scope === scope && it.f.attack && idx.includes(it.i));
-      const label = `${value} ${idx.length}体`;
-      if (attackers.length === 0) {
-        hints.push({
-          level: 'tip',
-          text: `${label}：${DATA.scopes[scope]}の加撃系がまだありません。誰か1体につけると${idx.length}体の攻撃力が上がります`
-        });
-      } else {
-        const names = attackers.map((it) => `${it.c.name}（${it.f.short}）`).join('、');
-        const dup = new Set(attackers.map((it) => it.f.id)).size < attackers.length;
-        hints.push(dup
-          ? { level: 'tip', text: `${label}：${names}。同じ名前の実が重なっているので、片方を別の加撃系に変えると無駄がありません` }
-          : { level: 'ok', text: `${label}：${names}` });
-      }
-    }
-  }
-
-  const sharedAny = BOND_SCOPES.some((s) => Object.values(a.groups[s]).some((idx) => idx.length >= 2));
-  // 種族・撃種・戦型が未設定のキャラがいるときは、そろっているか判断できないので出さない
-  const allSet = a.chars.filter(Boolean).every((c) => c.race && c.hit && c.type);
-  if (a.memberCount >= 2 && !sharedAny && allSet) {
-    hints.push({
-      level: 'tip',
-      text: '種族・撃種・戦型がそろっていないため、絆系の実はそれぞれ自分にだけ効きます。単体で伸ばすなら上昇値の大きい同族系が向いています'
-    });
-  }
-  return hints;
-}
-
 /* ---------- わくわくバンク：移せば厳選完了になるものを探す ---------- */
 
-// 実はキャラにつくので、同じキャラ×同じ実は複数のパーティにまたがっていても1つの狙いにまとめる。
-// gradeRank は高い等級ほど小さい（未設定は 999）。
-// 狙っている実を、パーティの枠とキャラ単体のメモの両方から集める。
-// ref は { party, i, k }（パーティの枠）か { char, k }（キャラ単体）。
+// キャラごとの狙う実を順にたどる。ref は { char, k }
 function forEachPlan(fn) {
-  for (const party of state.parties) {
-    party.members.forEach((m, i) => {
-      const c = charById(m.charId);
-      if (c) plansOf(m).forEach((p, k) => fn(c, p, { party, i, k }));
-    });
-  }
   for (const c of state.characters) c.plans.forEach((p, k) => fn(c, p, { char: c, k }));
 }
-
-const sourceLink = (ref) => (ref.party
-  ? `<a href="#/party/${esc(ref.party.id)}">${esc(ref.party.name)}</a>`
-  : `<a href="#/char/${esc(ref.char.id)}">キャラのメモ</a>`);
 
 // キャラの残り（未完了）の実を、すべてバンクの実で埋められるときだけ、移す組み合わせを返す。
 // 目標の等級に届く実があればそのうち一番低いもの（良い実は取っておく）、なければ一番高いものを使う。
@@ -559,247 +391,8 @@ function scopeBadge(f) {
   return '<span class="badge self">自分のみ</span>';
 }
 
-function progressOf(party) {
-  let total = 0;
-  let done = 0;
-  let doing = 0;
-  for (const m of party.members) {
-    for (const p of plansOf(m)) {
-      if (!p.fruitId) continue;
-      total++;
-      if (p.status === 'done') done++;
-      if (p.status === 'doing') doing++;
-    }
-  }
-  return { total, done, doing };
-}
-
 function emptyBox(text, actionHtml = '') {
   return `<div class="empty"><p>${text}</p>${actionHtml}</div>`;
-}
-
-/* ---------- 画面：パーティ一覧 ---------- */
-
-let partyPick = []; // パーティ一覧で選んでいる厳選完了キャラ
-
-function viewParties() {
-  const pq = partyQuery.trim().toLowerCase();
-  const allParties = [...state.parties].sort((a, b) => b.updatedAt - a.updatedAt);
-  const list = allParties.filter((p) => {
-    if (!pq) return true;
-    const names = p.members.map((m) => charById(m.charId)?.name || '').join(' ');
-    return p.name.toLowerCase().includes(pq) || (p.quest || '').toLowerCase().includes(pq) || names.toLowerCase().includes(pq);
-  });
-  const allDoneChars = state.characters.filter((c) => c.done).sort((x, y) => x.name.localeCompare(y.name, 'ja'));
-  partyPick = partyPick.filter((id) => allDoneChars.some((c) => c.id === id));
-  const doneChars = allDoneChars.filter((c) => !pq || c.name.toLowerCase().includes(pq));
-  const totalOwned = allDoneChars.reduce((n, c) => n + c.count, 0);
-  const doneBox = `
-      <div class="card owned">
-        <h3 class="card-title">持っているキャラ（厳選完了）<small>${allDoneChars.length ? `${allDoneChars.length}種類・${totalOwned}体。` : ''}ボタンをタップすると属性・撃種・戦型などが切り替わります。名前の左の丸で選ぶと、まとめてパーティにできます（4体まで）。</small></h3>
-        <form class="add-row owned-add" data-form="add-owned" autocomplete="off">
-          <input name="name" maxlength="40" placeholder="厳選が終わっているキャラの名前" aria-label="キャラ名" required>
-          <button class="btn primary" type="submit">登録</button>
-        </form>
-        ${allDoneChars.length ? (doneChars.length ? `<ul class="owned-list">
-          ${doneChars.map((c) => {
-            const n = partyPick.indexOf(c.id);
-            return `
-            <li class="${n >= 0 ? 'picked' : ''}">
-              <div class="owned-head">
-                <button type="button" class="pick-dot${n >= 0 ? ' on' : ''}" data-action="party-pick" data-id="${esc(c.id)}"
-                  aria-pressed="${n >= 0}" aria-label="${esc(c.name)}をパーティに選ぶ"${n < 0 && partyPick.length >= PARTY_SIZE ? ' disabled' : ''}>${n >= 0 ? n + 1 : ''}</button>
-                <a class="plain owned-name" href="#/char/${esc(c.id)}">${esc(c.name)}</a>
-                ${c.accountId ? `<span class="chip chip-account">${esc(accountName(c.accountId))}</span>` : ''}
-              </div>
-              ${attrEditor(c)}
-            </li>`;
-          }).join('')}
-        </ul>` : '<p class="muted">検索に合うキャラはいません。</p>') : '<p class="muted">まだいません。キャラの画面で「✓ 厳選完了」にしたキャラも、ここに並びます。</p>'}
-        ${partyPick.length ? `<div class="row-actions pick-actions">
-          <button class="btn primary" data-action="party-from-pick">この${partyPick.length}体でパーティを作る</button>
-          <button class="btn ghost" data-action="party-pick-clear">選び直す</button>
-        </div>` : ''}
-      </div>`;
-  const cards = list.map((p) => {
-    const pr = progressOf(p);
-    const names = p.members.map((m) => charById(m.charId)?.name).filter(Boolean);
-    const pct = pr.total ? Math.round((pr.done / pr.total) * 100) : 0;
-    return `
-      <a class="card party-card" href="#/party/${esc(p.id)}">
-        <div class="party-card-head">
-          <h3>${esc(p.name)}</h3>
-          ${p.quest ? `<span class="quest">${esc(p.quest)}</span>` : ''}
-        </div>
-        <p class="party-members">${names.length ? names.map(esc).join(' / ') : 'まだキャラがいません'}</p>
-        <div class="progress" aria-label="完了 ${pr.done} / ${pr.total}">
-          <div class="progress-bar" style="width:${pct}%"></div>
-        </div>
-        <p class="party-meta">完了 ${pr.done} / ${pr.total}${pr.doing ? `・厳選中 ${pr.doing}` : ''}</p>
-      </a>`;
-  }).join('');
-
-  return `
-    <section>
-      <div class="section-head">
-        <h2>パーティ</h2>
-        <button class="btn primary" data-action="new-party">＋ パーティを作る</button>
-      </div>
-      ${(allParties.length || allDoneChars.length) ? `
-      <div class="toolbar">
-        <div class="search-row">
-          <input type="search" class="search-input" data-search="parties" data-fk="party-search" value="${esc(partyQuery)}" placeholder="パーティ名・クエスト・キャラ名で検索" aria-label="パーティを検索">
-          ${partyQuery ? '<button type="button" class="btn ghost search-clear" data-action="clear-search" data-k="parties">✕ クリア</button>' : ''}
-        </div>
-        ${pq ? `<p class="muted small">パーティ ${list.length} / ${allParties.length} 件・厳選完了キャラ ${doneChars.length} / ${allDoneChars.length} 体を表示中</p>` : ''}
-      </div>` : ''}
-      ${doneBox}
-      ${allParties.length ? (list.length ? `<div class="stack">${cards}</div>` : '<p class="muted">検索に合うパーティはありません。</p>') : emptyBox(
-        'クエストごとにパーティを作り、4体それぞれに狙う実をメモしていきます。',
-        '<button class="btn primary" data-action="new-party">最初のパーティを作る</button>'
-      )}
-    </section>`;
-}
-
-/* ---------- 画面：パーティ詳細 ---------- */
-
-function viewParty(id) {
-  const party = partyById(id);
-  if (!party) {
-    return emptyBox('このパーティは見つかりませんでした。', '<a class="btn" href="#/parties">パーティ一覧へ</a>');
-  }
-  const a = analyze(party);
-  const hints = partyHints(party, a);
-
-  const groupRow = (scope, label) => {
-    const entries = Object.entries(a.groups[scope]).sort((x, y) => y[1].length - x[1].length);
-    if (!entries.length) return '';
-    return `<div class="synergy-row"><span class="synergy-label">${label}</span><div class="synergy-chips">`
-      + entries.map(([v, idx]) => `<span class="count-chip${scope === 'hit' ? ` ${hitCls(v)}` : idx.length >= 2 ? ' shared' : ''}">${esc(v)}<b>×${idx.length}</b></span>`).join('')
-      + '</div></div>';
-  };
-
-  const synergy = a.memberCount ? `
-      <div class="synergy">
-        ${(() => {
-          const els = {};
-          a.chars.forEach((c) => { if (c?.element) els[c.element] = (els[c.element] || 0) + 1; });
-          const list = Object.entries(els);
-          return list.length ? `<div class="synergy-row"><span class="synergy-label">属性</span><div class="synergy-chips">${list.map(([e, n]) =>
-            `<span class="count-chip el ${elementCls(e)}">${esc(e)}<b>×${n}</b></span>`).join('')}</div></div>` : '';
-        })()}
-        ${groupRow('race', '種族')}
-        ${groupRow('hit', '撃種')}
-        ${groupRow('type', '戦型')}
-      </div>
-      ${hints.length ? `<ul class="hints">${hints.map((h) => `<li class="hint-${h.level}">${esc(h.text)}</li>`).join('')}</ul>` : ''}`
-    : '<p class="muted">下の枠にキャラを入れると、属性・種族・撃種・戦型の重なりがここに出ます。各キャラのボタンをタップすると切り替えられます。</p>';
-
-  const charLabel = (c) => {
-    const attrs = [c.race, c.hit, normType(c.type)].filter(Boolean).join('/');
-    return `${c.done ? '✓ ' : ''}${c.name}${attrs ? `（${attrs}）` : ''}${c.accountId ? `・${accountName(c.accountId)}` : ''}`;
-  };
-  const sorted = [...state.characters].sort((x, y) => x.name.localeCompare(y.name, 'ja'));
-  // 厳選完了のキャラを先に、まとまりで出す
-  const charSelect = (sel) => {
-    const opt = (c) => `<option value="${esc(c.id)}"${c.id === sel ? ' selected' : ''}>${esc(charLabel(c))}</option>`;
-    const done = sorted.filter((c) => c.done);
-    const rest = sorted.filter((c) => !c.done);
-    return `<option value="">— キャラを選ぶ —</option>`
-      + (done.length ? `<optgroup label="厳選完了">${done.map(opt).join('')}</optgroup>` : '')
-      + (rest.length ? `<optgroup label="${done.length ? '厳選中' : 'キャラ'}">${rest.map(opt).join('')}</optgroup>` : '');
-  };
-  const inParty = new Set(party.members.map((m) => m.charId).filter(Boolean));
-  const freeSlot = party.members.findIndex((m) => !m.charId);
-  const doneOut = sorted.filter((c) => c.done && !inParty.has(c.id));
-  const quickAdd = doneOut.length && freeSlot >= 0 ? `
-      <div class="card">
-        <h3 class="card-title">厳選完了のキャラを入れる<small>タップすると空いている枠（${freeSlot + 1}体目）に入り、つけた実のメモも引き継ぎます。</small></h3>
-        <div class="pick-list">
-          ${doneOut.map((c) => `<button type="button" class="pick on" data-action="slot-quick" data-id="${esc(c.id)}">${esc(c.name)}</button>`).join('')}
-        </div>
-      </div>` : '';
-
-  const slots = party.members.map((m, i) => {
-    const c = a.chars[i];
-    const plans = plansOf(m);
-    const reachRow = c ? `
-      <div class="reach">
-        <span>絆の実が届く人数</span>
-        <span class="reach-item">同族<b>${a.reach(i, 'race')}</b></span>
-        <span class="reach-item">撃種<b>${a.reach(i, 'hit')}</b></span>
-        <span class="reach-item">戦型<b>${a.reach(i, 'type')}</b></span>
-      </div>` : '';
-
-    const rows = plans.map((p, k) => {
-      const f = p.fruitId ? fruitById(p.fruitId) : null;
-      let badge = '';
-      if (f && BOND_SCOPES.includes(f.scope)) {
-        const n = a.reach(i, f.scope); // 種族などが未設定なら 0
-        badge = c ? `<span class="badge bond">${DATA.scopes[f.scope]}${n ? ` ×${n}体` : ''}</span>` : '';
-      } else if (f && f.scope === 'quest') {
-        badge = '<span class="badge quest">クエスト全体</span>';
-      } else if (f) {
-        badge = '<span class="badge self">自分のみ</span>';
-      }
-      const notes = (a.notes[`${i}-${k}`] || [])
-        .map((n) => `<p class="note note-${n.level}">${esc(n.text)}</p>`).join('');
-      return planRow(p, k, `data-slot="${i}" data-k="${k}"`, `plan-${i}-${k}`, badge, notes);
-    }).join('');
-
-    return `
-      <article class="card slot">
-        <div class="slot-head">
-          <span class="slot-no">${i + 1}</span>
-          <select class="slot-char" data-slot-char="${i}" data-fk="slot-${i}" aria-label="${i + 1}体目のキャラ">
-            ${charSelect(m.charId || '')}
-            <option value="__new">＋ 新しいキャラを登録</option>
-          </select>
-          ${c ? `<a class="icon-btn" href="#/char/${esc(c.id)}" aria-label="${esc(c.name)}を開く">✎</a>` : ''}
-        </div>
-        ${c ? `${attrEditor(c)}${c.memo ? `<p class="char-memo">${esc(c.memo)}</p>` : ''}` : ''}
-        ${reachRow}
-        ${c ? `<div class="plans">${rows}</div>` : ''}
-      </article>`;
-  }).join('');
-
-  const pr = progressOf(party);
-  return `
-    <section>
-      <a class="back" href="#/parties">‹ パーティ一覧</a>
-      <div class="card party-info">
-        <label class="field">
-          <span>パーティ名</span>
-          <input data-party-field="name" value="${esc(party.name)}" maxlength="40" autocomplete="off">
-        </label>
-        <label class="field">
-          <span>使うクエスト（任意）</span>
-          <input data-party-field="quest" value="${esc(party.quest)}" maxlength="60" autocomplete="off" placeholder="例：禁忌の獄 深淵">
-        </label>
-        <p class="party-meta">完了 ${pr.done} / ${pr.total}${pr.doing ? `・厳選中 ${pr.doing}` : ''}</p>
-      </div>
-
-      <div class="card">
-        <h3 class="card-title">編成の相性</h3>
-        ${synergy}
-      </div>
-
-      ${quickAdd}
-
-      <div class="stack">${slots}</div>
-
-      <div class="card">
-        <label class="field">
-          <span>パーティのメモ</span>
-          <textarea data-party-field="memo" rows="4" maxlength="1000" placeholder="立ち回りや、実の付け替え候補など">${esc(party.memo)}</textarea>
-        </label>
-      </div>
-
-      <div class="row-actions">
-        <button class="btn" data-action="dup-party" data-id="${esc(party.id)}">複製する</button>
-        <button class="btn danger" data-action="delete-party" data-id="${esc(party.id)}">削除する</button>
-      </div>
-    </section>`;
 }
 
 /* ---------- 画面：わくわくバンク ---------- */
@@ -919,21 +512,16 @@ function charPlans(c) {
 
 let charShow = 'all'; // 'all' | 'open'（未完了だけ）
 
-// 狙う実1つ分の行（やること形式）。キャラ単体の実もパーティの枠の実も同じ形で出す
+// 狙う実1つ分の行（やること形式）
 function fruitLine(c, ref, p, f) {
-  const bind = ref.party
-    ? `data-rparty="${esc(ref.party.id)}" data-slot="${ref.i}" data-k="${ref.k}"`
-    : `data-rchar="${esc(ref.char.id)}" data-k="${ref.k}"`;
-  const qbind = ref.party
-    ? `data-rparty="${esc(ref.party.id)}" data-slot="${ref.i}" data-k="${ref.k}"`
-    : `data-rchar="${esc(c.id)}" data-k="${ref.k}"`;
+  const bind = `data-rchar="${esc(ref.char.id)}" data-k="${ref.k}"`;
+  const qbind = bind;
   return `
     <li class="todo-row status-${esc(p.status)}">
       <div class="todo-main">
         <b>${esc(f.short)}</b>
         ${p.status !== 'done' && bankBest(c, p.fruitId) ? `<span class="badge in-bank">バンクに${esc(bankBest(c, p.fruitId))}</span>` : ''}
-        ${ref.party ? `<span class="row-source">${sourceLink(ref)}</span>` : ''}
-        ${ref.party ? '' : `<button class="row-remove" data-action="remove-cplan" data-id="${esc(c.id)}" data-k="${ref.k}" aria-label="${esc(f.short)}を消す">×</button>`}
+        <button class="row-remove" data-action="remove-cplan" data-id="${esc(c.id)}" data-k="${ref.k}" aria-label="${esc(f.short)}を消す">×</button>
       </div>
       <div class="todo-sub">
         <span class="grade-edit">
@@ -971,14 +559,12 @@ function viewChars() {
   if (charFilter !== 'all' && charFilter !== '' && !accountById(charFilter)) charFilter = 'all';
   const order = { doing: 0, todo: 1, compromise: 2, done: 3 };
 
-  // キャラごとに、キャラ単体の実とパーティの枠の実を集める
+  // キャラごとに狙う実を集める
   const rowsOf = new Map(state.characters.map((c) => [c.id, []]));
   forEachPlan((c, p, ref) => {
     const f = p.fruitId ? fruitById(p.fruitId) : null;
     if (!f) return;
     if (charShow === 'open' && p.status === 'done') return;
-    // パーティの枠に、キャラ自身のメモと同じ実が入っているときは二重に出さない
-    if (ref.party && c.plans.some((x) => x.fruitId === p.fruitId)) return;
     rowsOf.get(c.id)?.push({ ref, p, f });
   });
   const inAccount = state.characters.filter((c) => charFilter === 'all' || c.accountId === charFilter);
@@ -1078,7 +664,6 @@ function viewChars() {
       ${doneFruits(c)}
       <div class="card-actions">
         <button class="btn ghost" data-action="reopen-char" data-id="${esc(c.id)}">厳選に戻す</button>
-        <button class="btn ghost" data-action="party-with" data-id="${esc(c.id)}">このキャラでパーティを作る</button>
       </div>
     </article>`;
 
@@ -1150,7 +735,6 @@ function viewChars() {
 
       ${doneChars.length ? `
         <h3 class="group-title">✓ 厳選完了（${doneChars.length}体）</h3>
-        <p class="muted small hint">パーティの画面で、厳選完了のキャラから編成できます。</p>
         <div class="stack">${doneChars.map(doneCard).join('')}</div>` : ''}
 
       <div class="card accounts-card">
@@ -1183,19 +767,6 @@ function viewChar(id) {
   const c = charById(id);
   if (!c) return emptyBox('このキャラは見つかりませんでした。', '<a class="btn" href="#/chars">キャラ一覧へ</a>');
 
-  // パーティの枠で狙っている実（読むだけ。編集はパーティの画面で）
-  const inParties = [];
-  for (const party of state.parties) {
-    party.members.forEach((m) => {
-      if (m.charId !== c.id) return;
-      plansOf(m).forEach((p) => {
-        const f = p.fruitId ? fruitById(p.fruitId) : null;
-        if (f) inParties.push({ party, p, f });
-      });
-    });
-  }
-  const hasAttrs = c.race || c.hit || c.type;
-
   return `
     <section>
       <a class="back" href="#/chars">‹ キャラ一覧</a>
@@ -1222,19 +793,9 @@ function viewChar(id) {
       </div>
 
       <div class="card">
-        <h3 class="card-title">属性・撃種・戦型・種族・持っている数<small>タップすると切り替わります。パーティでの相性の判定に使います。</small></h3>
+        <h3 class="card-title">属性・撃種・戦型・種族・持っている数<small>タップすると切り替わります。</small></h3>
         ${attrEditor(c)}
       </div>
-
-      ${inParties.length ? `
-      <div class="card">
-        <h3 class="card-title">パーティで狙っている実</h3>
-        <ul class="fruit-list">
-          ${inParties.map(({ party, p, f }) => `
-            <li><b>${esc(f.short)}</b><span>${esc(p.current || 'なし')} → ${esc(p.target || '未設定')}・${esc(statusLabel(p.status))}</span>
-              <a class="fruit-actions" href="#/party/${esc(party.id)}">${esc(party.name)}</a></li>`).join('')}
-        </ul>
-      </div>` : ''}
 
       <div class="row-actions">
         ${c.done
@@ -1310,14 +871,6 @@ function viewData() {
         <span aria-hidden="true">›</span>
       </a>
       <div class="card">
-        <h3 class="card-title">パーティの実の枠の数</h3>
-        <div class="seg" role="group" aria-label="実の枠の数">
-          <button class="${state.settings.slotCount === 3 ? 'on' : ''}" data-action="slot-count" data-value="3">3つ</button>
-          <button class="${state.settings.slotCount === 4 ? 'on' : ''}" data-action="slot-count" data-value="4">4つ</button>
-        </div>
-        <p class="muted">パーティの画面で、4つ目の枠を使うキャラがいる場合は「4つ」にします。3つに戻しても4つ目のメモは消えません。キャラの画面では4つまで自由に追加できます。</p>
-      </div>
-      <div class="card">
         <h3 class="card-title">書き出し・読み込み</h3>
         <p>メモはこの端末のブラウザに自動で保存されています。機種変更やバックアップのときは、ファイルに書き出してから別の端末で読み込んでください。</p>
         <div class="row-actions">
@@ -1327,11 +880,11 @@ function viewData() {
         <input type="file" id="importFile" accept="application/json,.json" hidden>
         ${lastExportAt() ? `<p class="muted">最終書き出し：${new Date(lastExportAt()).toLocaleDateString('ja-JP')}</p>` : (state.characters.length ? '<p class="muted">まだ書き出し（バックアップ）をしたことがありません。</p>' : '')}
         ${backupStale() ? '<p class="backup-note">しばらくバックアップしていません。上の「ファイルに書き出す」から保存しておくと安心です。</p>' : ''}
-        <p class="muted">キャラ ${state.characters.length} 体・パーティ ${state.parties.length} 個・バンクの実 ${state.bank.length} 種類${state.accounts.length ? `・アカウント ${state.accounts.length} 個` : ''}・使用量 約 ${Math.ceil(used / 1024)} KB</p>
+        <p class="muted">キャラ ${state.characters.length} 体・バンクの実 ${state.bank.length} 種類${state.accounts.length ? `・アカウント ${state.accounts.length} 個` : ''}・使用量 約 ${Math.ceil(used / 1024)} KB</p>
       </div>
       <div class="card">
         <h3 class="card-title">全部消す</h3>
-        <p>この端末に保存したキャラ・バンク・アカウント・パーティをすべて消します。元に戻せないので、先に書き出しておくと安心です。</p>
+        <p>この端末に保存したキャラ・バンク・アカウントをすべて消します。元に戻せないので、先に書き出しておくと安心です。</p>
         <button class="btn danger" data-action="reset">すべてのデータを消す</button>
       </div>
       <p class="muted small">ブラウザのサイトデータを消すとメモも消えます。ホーム画面に追加すると、電波がなくても開けます。</p>
@@ -1351,8 +904,6 @@ function render() {
   const active = document.activeElement?.dataset?.fk;
   const scrollY = window.scrollY;
   const views = {
-    parties: viewParties,
-    party: () => viewParty(id),
     char: () => viewChar(id),
     todo: viewChars,
     bank: viewBank,
@@ -1363,7 +914,7 @@ function render() {
   const app = $('#app');
   app.innerHTML = (views[name] || viewChars)();
 
-  const tab = { party: 'parties', char: 'chars', todo: 'chars', fruits: 'data' }[name] || name;
+  const tab = { char: 'chars', todo: 'chars', fruits: 'data' }[name] || name;
   $$('.tabbar a').forEach((a) => {
     const on = a.dataset.tab === tab;
     a.classList.toggle('active', on);
@@ -1611,13 +1162,6 @@ $('#askDialog').addEventListener('close', () => {
 
 /* ---------- 操作 ---------- */
 
-function setPlan(party, i, k, key, value) {
-  const member = party.members[i];
-  plansOf(member);
-  applyPlan(member.plans[k], key, value);
-  touch(party);
-}
-
 function setCharPlan(c, k, key, value) {
   if (!c.plans[k]) return;
   applyPlan(c.plans[k], key, value);
@@ -1633,20 +1177,6 @@ function setFruitsHidden(ids, hidden) {
   state.settings.hiddenFruits = [...set];
   save();
   render();
-}
-
-// パーティの枠にキャラを入れる。枠に実のメモが無ければ、キャラ自身のメモの実を写す
-function setMember(party, i, charId) {
-  const m = party.members[i];
-  m.charId = charId;
-  if (!charId) {
-    m.plans = [];
-    return;
-  }
-  const c = charById(charId);
-  if (c && !m.plans.some((p) => p.fruitId)) {
-    m.plans = c.plans.filter((p) => p.fruitId).map((p) => ({ ...p }));
-  }
 }
 
 function completeChar(c) {
@@ -1687,52 +1217,17 @@ function applyPlan(p, key, value) {
 }
 
 const actions = {
-  'new-party'() {
-    const p = newParty(`パーティ${state.parties.length + 1}`);
-    state.parties.push(p);
-    save();
-    location.hash = `#/party/${p.id}`;
-  },
-  'dup-party'(el) {
-    const src = partyById(el.dataset.id);
-    if (!src) return;
-    const copy = JSON.parse(JSON.stringify(src));
-    copy.id = uid();
-    copy.name = `${src.name}（コピー）`;
-    copy.updatedAt = Date.now();
-    state.parties.push(copy);
-    save();
-    location.hash = `#/party/${copy.id}`;
-    toast('パーティを複製しました');
-  },
-  async 'delete-party'(el) {
-    const p = partyById(el.dataset.id);
-    if (!p || !await ask({ title: `「${p.name}」を削除しますか？`, ok: '削除する', danger: true })) return;
-    state.parties = state.parties.filter((x) => x !== p);
-    save();
-    location.hash = '#/parties';
-    toast('パーティを削除しました');
-  },
   async 'delete-char'(el) {
     const c = charById(el.dataset.id);
     if (!c) return;
-    const used = state.parties.filter((p) => p.members.some((m) => m.charId === c.id));
     const ok = await ask({
       title: `「${c.name}」を削除しますか？`,
-      text: `狙う実のメモも消えます。${used.length ? `${used.length}個のパーティからも外れます。` : ''}`,
+      text: '狙う実のメモも消えます。',
       ok: '削除する',
       danger: true
     });
     if (!ok || !charById(c.id)) return;
     const before = JSON.stringify(state);
-    for (const p of used) {
-      for (const m of p.members) {
-        if (m.charId === c.id) {
-          m.charId = null;
-          m.plans = [];
-        }
-      }
-    }
     state.characters = state.characters.filter((x) => x !== c);
     save();
     if (currentRoute().name === 'char') location.hash = '#/chars';
@@ -1868,43 +1363,6 @@ const actions = {
     render();
     toast(`${c.name}を厳選中に戻しました`);
   },
-  'party-with'(el) {
-    const c = charById(el.dataset.id);
-    if (!c) return;
-    partyPick = [c.id];
-    location.hash = '#/parties';
-  },
-  'party-pick'(el) {
-    const id = el.dataset.id;
-    const n = partyPick.indexOf(id);
-    if (n >= 0) partyPick.splice(n, 1);
-    else if (partyPick.length < PARTY_SIZE) partyPick.push(id);
-    render();
-  },
-  'party-pick-clear'() {
-    partyPick = [];
-    render();
-  },
-  'party-from-pick'() {
-    const ids = partyPick.filter((id) => charById(id)).slice(0, PARTY_SIZE);
-    if (!ids.length) return;
-    const p = newParty(`パーティ${state.parties.length + 1}`);
-    ids.forEach((id, i) => setMember(p, i, id));
-    state.parties.push(p);
-    partyPick = [];
-    save();
-    location.hash = `#/party/${p.id}`;
-    toast(`${ids.length}体でパーティを作りました`);
-  },
-  'slot-quick'(el) {
-    const party = partyById(currentRoute().id);
-    if (!party) return;
-    const i = party.members.findIndex((m) => !m.charId);
-    if (i < 0) return;
-    setMember(party, i, el.dataset.id);
-    touch(party);
-    render();
-  },
   'toggle-priority'(el) {
     const c = charById(el.dataset.id);
     if (!c) return;
@@ -1990,11 +1448,7 @@ const actions = {
     charShow = el.dataset.value === 'open' ? 'open' : 'all';
     render();
   },
-  'slot-count'(el) {
-    state.settings.slotCount = Number(el.dataset.value) === 4 ? 4 : 3;
-    save();
-    render();
-  },
+
   export() {
     const json = JSON.stringify({ ...state, exportedAt: new Date().toISOString() }, null, 2);
     const blob = new Blob([json], { type: 'application/json' });
@@ -2027,24 +1481,14 @@ const actions = {
     toast('データを消しました');
   },
   'quick-done'(el) {
-    let plan = null;
-    let party = null;
-    if (el.dataset.rparty) {
-      party = partyById(el.dataset.rparty);
-      if (!party) return;
-      const m = party.members[Number(el.dataset.slot)];
-      if (!m) return;
-      plan = plansOf(m)[Number(el.dataset.k)];
-    } else {
-      const c = charById(el.dataset.rchar);
-      if (!c) return;
-      plan = c.plans[Number(el.dataset.k)];
-    }
+    const c = charById(el.dataset.rchar);
+    if (!c) return;
+    const plan = c.plans[Number(el.dataset.k)];
     if (!plan || !plan.fruitId || plan.status === 'done') return;
     const before = JSON.stringify(state);
     if (plan.target && (!plan.current || gradeRank(plan.current) > gradeRank(plan.target))) plan.current = plan.target;
     plan.status = 'done';
-    if (party) touch(party); else save();
+    save();
     render();
     const f = fruitById(plan.fruitId);
     toast(`${f ? f.short : '実'}を完了にしました`, () => {
@@ -2066,7 +1510,6 @@ const actions = {
   'clear-search'(el) {
     if (el.dataset.k === 'chars') charQuery = '';
     else if (el.dataset.k === 'bank') bankQuery = '';
-    else if (el.dataset.k === 'parties') partyQuery = '';
     render();
   },
   'close-dialog'(el) {
@@ -2101,7 +1544,7 @@ document.addEventListener('change', (e) => {
       let next;
       try {
         const raw = JSON.parse(String(reader.result));
-        if (!Array.isArray(raw.characters) || !Array.isArray(raw.parties)) throw new Error('format');
+        if (!Array.isArray(raw.characters)) throw new Error('format');
         next = normalize(raw);
       } catch (err) {
         toast('このファイルは読み込めませんでした');
@@ -2109,7 +1552,7 @@ document.addEventListener('change', (e) => {
       }
       if (!await ask({
         title: 'ファイルを読み込みますか？',
-        text: `キャラ ${next.characters.length} 体・パーティ ${next.parties.length} 個を読み込みます。今のデータは置き換わります。`,
+        text: `キャラ ${next.characters.length} 体を読み込みます。今のデータは置き換わります。`,
         ok: '読み込む'
       })) return;
       {
@@ -2135,38 +1578,6 @@ document.addEventListener('change', (e) => {
     return;
   }
 
-  const { name, id } = currentRoute();
-
-  if (el.dataset.slotChar !== undefined && name === 'party') {
-    const party = partyById(id);
-    const i = Number(el.dataset.slotChar);
-    if (!party) return;
-    if (el.value === '__new') {
-      el.value = party.members[i].charId || '';
-      ask({ title: '新しいキャラを登録', input: 'キャラ名', ok: '登録する' }).then((nm) => {
-        if (!nm) return;
-        const c = addChar(nm, []);
-        party.members[i].charId = c.id;
-        touch(party);
-        render();
-      });
-      return;
-    }
-    // キャラを入れ替えても実のメモは引き継ぐ。枠を空にしたときだけ消す
-    setMember(party, i, el.value || null);
-    touch(party);
-    render();
-    return;
-  }
-
-  if (el.dataset.plan && name === 'party' && !el.dataset.char) {
-    const party = partyById(id);
-    if (!party) return;
-    setPlan(party, Number(el.dataset.slot), Number(el.dataset.k), el.dataset.plan, el.value);
-    render();
-    return;
-  }
-
   if (el.dataset.plan && el.dataset.char) {
     const c = charById(el.dataset.char);
     if (!c) return;
@@ -2186,13 +1597,8 @@ document.addEventListener('change', (e) => {
 
   // キャラ一覧の行（今・目標・状態）
   if (el.dataset.rk) {
-    if (el.dataset.rparty) {
-      const party = partyById(el.dataset.rparty);
-      if (party) setPlan(party, Number(el.dataset.slot), Number(el.dataset.k), el.dataset.rk, el.value);
-    } else {
-      const c = charById(el.dataset.rchar);
-      if (c) setCharPlan(c, Number(el.dataset.k), el.dataset.rk, el.value);
-    }
+    const c = charById(el.dataset.rchar);
+    if (c) setCharPlan(c, Number(el.dataset.k), el.dataset.rk, el.value);
     render();
   }
 });
@@ -2206,7 +1612,6 @@ document.addEventListener('change', (e) => {
 function applySearchInput(el) {
   if (el.dataset.search === 'chars') charQuery = el.value;
   else if (el.dataset.search === 'bank') bankQuery = el.value;
-  else if (el.dataset.search === 'parties') partyQuery = el.value;
   render();
 }
 
@@ -2231,11 +1636,6 @@ document.addEventListener('input', (e) => {
     save();
     return;
   }
-  if (!el.dataset.partyField) return;
-  const party = partyById(currentRoute().id);
-  if (!party) return;
-  party[el.dataset.partyField] = el.value;
-  touch(party);
 });
 
 // 変換確定の保険：ブラウザによっては確定直後の input が isComposing=false で
@@ -2244,21 +1644,6 @@ document.addEventListener('input', (e) => {
 document.addEventListener('compositionend', (e) => {
   const el = e.target;
   if (el.dataset && el.dataset.search) applySearchInput(el);
-});
-
-// パーティ画面：厳選が終わっている持ちキャラを登録する
-document.addEventListener('submit', (e) => {
-  if (e.target.dataset.form !== 'add-owned') return;
-  e.preventDefault();
-  const name = e.target.elements.name.value.trim();
-  if (!name) return;
-  const c = addChar(name, []);
-  c.done = true;
-  c.doneAt = Date.now();
-  save();
-  render();
-  $('[data-form="add-owned"] input[name="name"]')?.focus();
-  toast(`${c.name}を登録しました。ボタンで属性などを切り替えられます`);
 });
 
 // キャラを名前だけで追加する
