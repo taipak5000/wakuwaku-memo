@@ -883,6 +883,11 @@ function viewData() {
         <p class="muted">キャラ ${state.characters.length} 体・バンクの実 ${state.bank.length} 種類${state.accounts.length ? `・アカウント ${state.accounts.length} 個` : ''}・使用量 約 ${Math.ceil(used / 1024)} KB</p>
       </div>
       <div class="card">
+        <h3 class="card-title">サイトを最新の状態にする</h3>
+        <p>更新したはずの内容が反映されないときに押します。サイトのファイルを取り直して開き直します。メモのデータは消えません。</p>
+        <button class="btn" data-action="refresh-site">最新の状態にする</button>
+      </div>
+      <div class="card">
         <h3 class="card-title">全部消す</h3>
         <p>この端末に保存したキャラ・バンク・アカウントをすべて消します。元に戻せないので、先に書き出しておくと安心です。</p>
         <button class="btn danger" data-action="reset">すべてのデータを消す</button>
@@ -1511,6 +1516,23 @@ const actions = {
     if (el.dataset.k === 'chars') charQuery = '';
     else if (el.dataset.k === 'bank') bankQuery = '';
     render();
+  },
+  async 'refresh-site'(el) {
+    el.disabled = true;
+    el.textContent = '更新しています…';
+    // 保存しているメモ（localStorage）には触れず、サイトのファイルのキャッシュだけを消して取り直す
+    try {
+      writeNow();
+      if ('serviceWorker' in navigator) {
+        const reg = await navigator.serviceWorker.getRegistration();
+        if (reg) await reg.update().catch(() => {});
+      }
+      if (window.caches) {
+        const keys = await caches.keys();
+        await Promise.all(keys.map((k) => caches.delete(k)));
+      }
+    } catch (e) { /* 失敗しても再読み込みはする */ }
+    location.reload();
   },
   'close-dialog'(el) {
     closeSheet(el.closest('dialog'));
