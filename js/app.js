@@ -284,49 +284,10 @@ async function moveAllFromBank(c) {
 
 /* ---------- 表示部品 ---------- */
 
-const elementCls = (e) => ({ 火: 'el-fire', 水: 'el-water', 木: 'el-wood', 光: 'el-light', 闇: 'el-dark' }[e] || '');
-const hitCls = (h) => (h === '反射' ? 'hit-ref' : h === '貫通' ? 'hit-pen' : '');
-
-function chips(c) {
-  if (!c) return '';
-  return (c.element ? `<span class="chip el ${elementCls(c.element)}">${esc(c.element)}</span>` : '')
-    + (c.count > 1 ? `<span class="chip chip-count">×${c.count}</span>` : '')
-    + (c.race ? `<span class="chip chip-race">${esc(c.race)}</span>` : '')
-    + (c.hit ? `<span class="chip ${hitCls(c.hit)}">${esc(c.hit)}</span>` : '')
-    + (c.type ? `<span class="chip chip-type">${esc(c.type)}</span>` : '')
-    + (c.accountId ? `<span class="chip chip-account">${esc(accountName(c.accountId))}</span>` : '');
-}
 
 let raceOpen = ''; // 種族の候補を開いているキャラ
 
 // タップするたびに切り替わるボタン。属性→撃種→戦型→超→種族→持っている数
-function attrEditor(c) {
-  const base = normType(c.type);
-  const isSuper = /^超/.test(c.type || '');
-  const btn = (k, label, cls, title) =>
-    `<button type="button" class="ac ${cls}${label ? '' : ' unset'}" data-action="cycle-attr" data-id="${esc(c.id)}" data-k="${k}" title="${title}">${esc(label || title)}</button>`;
-  return `
-    <div class="attr-editor">
-      ${btn('element', c.element, `el ${elementCls(c.element)}`, '属性')}
-      ${btn('hit', c.hit, hitCls(c.hit), '撃種')}
-      ${btn('type', base.replace(/型$/, ''), 'type', '戦型')}
-      ${base ? `<button type="button" class="ac super${isSuper ? ' on' : ''}" data-action="cycle-attr" data-id="${esc(c.id)}" data-k="super" aria-pressed="${isSuper}" title="超戦型">超</button>` : ''}
-      <button type="button" class="ac race${c.race ? '' : ' unset'}${raceOpen === c.id ? ' open' : ''}" data-action="race-open" data-id="${esc(c.id)}" title="種族">${esc(c.race || '種族')}</button>
-      <span class="ac-count" title="持っている数">
-        <button type="button" data-action="char-count" data-id="${esc(c.id)}" data-d="-1" aria-label="${esc(c.name)}を1体減らす"${c.count <= 1 ? ' disabled' : ''}>−</button>
-        <b>×${c.count}</b>
-        <button type="button" data-action="char-count" data-id="${esc(c.id)}" data-d="1" aria-label="${esc(c.name)}を1体増やす">＋</button>
-      </span>
-    </div>
-    ${raceOpen === c.id ? `
-    <div class="race-panel">
-      ${[...new Set(DATA.races.concat(state.characters.map((x) => x.race).filter(Boolean)))].map((r) =>
-        `<button type="button" class="pick${r === c.race ? ' on' : ''}" data-action="set-race" data-id="${esc(c.id)}" data-value="${esc(r)}">${esc(r)}</button>`).join('')}
-      <button type="button" class="pick" data-action="set-race-other" data-id="${esc(c.id)}">その他…</button>
-      ${c.race ? `<button type="button" class="pick" data-action="set-race" data-id="${esc(c.id)}" data-value="">外す</button>` : ''}
-    </div>` : ''}`;
-}
-
 function options(list, selected, placeholder) {
   const head = placeholder !== undefined ? `<option value="">${esc(placeholder)}</option>` : '';
   return head + list.map((o) => {
@@ -569,11 +530,11 @@ function viewChars() {
   });
   const inAccount = state.characters.filter((c) => charFilter === 'all' || c.accountId === charFilter);
 
-  // ---- 検索（キャラ名・メモ・実の名前） ----
+  // ---- 検索（キャラ名・実の名前） ----
   const q = charQuery.trim().toLowerCase();
   const matches = (c) => {
     if (!q) return true;
-    if (c.name.toLowerCase().includes(q) || (c.memo || '').toLowerCase().includes(q)) return true;
+    if (c.name.toLowerCase().includes(q)) return true;
     return c.plans.some((p) => {
       const f = p.fruitId ? fruitById(p.fruitId) : null;
       return f && (f.short.toLowerCase().includes(q) || f.name.toLowerCase().includes(q));
@@ -615,7 +576,6 @@ function viewChars() {
       <div class="todo-head">
         ${starButton(c)}
         <h3><a class="plain" href="#/char/${esc(c.id)}">${esc(c.name)}</a></h3>
-        <div class="chips">${chips(c)}</div>
         <span class="head-actions">
           <button class="icon-btn danger" data-action="delete-char" data-id="${esc(c.id)}" aria-label="${esc(c.name)}を削除">🗑</button>
         </span>
@@ -634,12 +594,10 @@ function viewChars() {
       <div class="todo-head">
         ${starButton(c)}
         <h3><a class="plain" href="#/char/${esc(c.id)}">${esc(c.name)}</a></h3>
-        <div class="chips">${chips(c)}</div>
         <span class="head-actions">
           <button class="icon-btn danger" data-action="delete-char" data-id="${esc(c.id)}" aria-label="${esc(c.name)}を削除">🗑</button>
         </span>
       </div>
-      ${c.memo ? `<p class="char-memo">${esc(c.memo)}</p>` : ''}
       ${rows.length ? `<ul class="todo-list">${rows.map((r) => fruitLine(c, r.ref, r.p, r.f)).join('')}</ul>`
         : `<p class="muted small">${charShow === 'open' && c.plans.some((p) => p.fruitId) ? '未完了の実はありません。' : '狙う実はまだありません。'}</p>`}
       ${bankBox(c)}
@@ -656,7 +614,6 @@ function viewChars() {
       <div class="todo-head">
         <span class="done-mark" aria-hidden="true">✓</span>
         <h3><a class="plain" href="#/char/${esc(c.id)}">${esc(c.name)}</a></h3>
-        <div class="chips">${chips(c)}</div>
         <span class="head-actions">
           <button class="icon-btn danger" data-action="delete-char" data-id="${esc(c.id)}" aria-label="${esc(c.name)}を削除">🗑</button>
         </span>
@@ -683,7 +640,7 @@ function viewChars() {
   const toolbar = state.characters.length ? `
       <div class="toolbar">
         <div class="search-row">
-          <input type="search" class="search-input" data-search="chars" data-fk="char-search" value="${esc(charQuery)}" placeholder="キャラ名・実の名前・メモで検索" aria-label="キャラを検索">
+          <input type="search" class="search-input" data-search="chars" data-fk="char-search" value="${esc(charQuery)}" placeholder="キャラ名・実の名前で検索" aria-label="キャラを検索">
           ${charQuery ? '<button type="button" class="btn ghost search-clear" data-action="clear-search" data-k="chars">✕ クリア</button>' : ''}
         </div>
         <div class="toolbar-row">
@@ -775,10 +732,6 @@ function viewChar(id) {
           ${starButton(c)}
           <input class="name-input" data-char-field="name" data-id="${esc(c.id)}" value="${esc(c.name)}" maxlength="40" aria-label="キャラ名">
         </div>
-        <label class="field">
-          <span>メモ（任意）</span>
-          <textarea data-char-field="memo" data-id="${esc(c.id)}" rows="2" maxlength="300" placeholder="例：運極、今ついている実 など">${esc(c.memo)}</textarea>
-        </label>
         ${state.accounts.length ? `
         <label class="field">
           <span>アカウント</span>
@@ -787,14 +740,9 @@ function viewChar(id) {
       </div>
 
       <div class="card">
-        <h3 class="card-title">狙う実</h3>
+        <h3 class="card-title">目標の実<small>実や目標の等級を変えられます。</small></h3>
         ${charPlans(c)}
         ${bankBox(c)}
-      </div>
-
-      <div class="card">
-        <h3 class="card-title">属性・撃種・戦型・種族・持っている数<small>タップすると切り替わります。</small></h3>
-        ${attrEditor(c)}
       </div>
 
       <div class="row-actions">
@@ -974,7 +922,7 @@ function openBankDialog(b) {
   $('#bankDialogTitle').textContent = b ? 'バンクの実を編集' : 'バンクに実を登録';
   form.elements.id.value = b?.id || '';
   form.elements.fruit.innerHTML = fruitOptions(b?.fruitId || '', '— 実を選ぶ —');
-  form.elements.grade.innerHTML = options(DATA.grades, b?.grade || DATA.grades[0]);
+  form.elements.grade.innerHTML = options(DATA.grades, b?.grade || DATA.defaultTarget);
   form.elements.count.value = b?.count || 1;
   form.elements.memo.value = b?.memo || '';
   form.elements.account.innerHTML = options(accountChoices(), b?.accountId ?? defaultAccount());
@@ -1302,22 +1250,7 @@ const actions = {
     draft.rows.splice(Number(el.dataset.n), 1);
     render();
   },
-  'cycle-attr'(el) {
-    const c = charById(el.dataset.id);
-    if (!c) return;
-    const next = (list, v) => list[(list.indexOf(v) + 1) % list.length];
-    const k = el.dataset.k;
-    if (k === 'element') c.element = next(['', ...DATA.elements], c.element);
-    if (k === 'hit') c.hit = next(['', ...DATA.hits], c.hit);
-    if (k === 'type') {
-      const sup = /^超/.test(c.type || '');
-      const base = next(['', ...DATA.baseTypes], normType(c.type));
-      c.type = base ? (sup ? `超${base}` : base) : '';
-    }
-    if (k === 'super' && c.type) c.type = /^超/.test(c.type) ? normType(c.type) : `超${c.type}`;
-    save();
-    render();
-  },
+
   'race-open'(el) {
     raceOpen = raceOpen === el.dataset.id ? '' : el.dataset.id;
     render();
