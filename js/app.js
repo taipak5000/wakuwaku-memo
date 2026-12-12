@@ -146,13 +146,23 @@ const FRUIT_CHIP_LIMIT = 8; // 狭い画面で最初に出すチップの数   /
 let bankQuery = '';   // バンク画面の検索文字
 let addOpen = null;   // キャラ追加フォームの開閉（null = キャラが0体なら開く）
 
-function loadUiCompact() {
-  try { return JSON.parse(localStorage.getItem(UI_KEY) || '{}').compact === true; } catch (e) { return false; }
+// 表示設定（本体データとは別のキーに保存する）
+function loadUi() {
+  try { const o = JSON.parse(localStorage.getItem(UI_KEY) || '{}'); return o && typeof o === 'object' ? o : {}; } catch (e) { return {}; }
 }
-let uiCompact = loadUiCompact();
+function saveUi(patch) {
+  try { localStorage.setItem(UI_KEY, JSON.stringify({ ...loadUi(), ...patch })); } catch (e) { /* 保存できなくても表示は切り替える */ }
+}
+let uiCompact = loadUi().compact === true;
 function setUiCompact(v) {
   uiCompact = v;
-  try { localStorage.setItem(UI_KEY, JSON.stringify({ compact: v })); } catch (e) { /* 保存できなくても表示は切り替える */ }
+  saveUi({ compact: v });
+}
+// キャラ画面の「厳選完了」一覧を閉じているか
+let uiDoneFolded = loadUi().doneFolded === true;
+function setUiDoneFolded(v) {
+  uiDoneFolded = v;
+  saveUi({ doneFolded: v });
 }
 function lastExportAt() {
   try { return Number(localStorage.getItem(EXPORT_KEY)) || 0; } catch (e) { return 0; }
@@ -732,9 +742,17 @@ function viewChars() {
           ? '<p class="muted">このアカウントのキャラはまだいません。</p>'
           : emptyBox('キャラ名を入れて追加し、厳選したい実を選んでいきます。種族などの情報は要りません。')}
 
-      ${doneChars.length ? `
-        <h3 class="group-title">✓ 厳選完了（${doneChars.length}体）</h3>
-        <div class="stack">${doneChars.map(doneCard).join('')}</div>` : ''}
+      ${doneChars.length ? (() => {
+        // 検索中は、見つかった完了キャラが隠れないよう閉じていても開いて出す
+        const open = !uiDoneFolded || !!q;
+        return `
+        <h3 class="group-title done-fold-title">
+          <button type="button" class="done-fold${open ? ' is-open' : ''}" data-action="done-fold" aria-expanded="${open}" aria-controls="done-list"${q ? ' disabled' : ''}>
+            <span class="done-fold-arrow" aria-hidden="true">▸</span>✓ 厳選完了（${doneChars.length}体）<span class="done-fold-hint">${q ? '検索中は開いて表示' : open ? 'たたむ' : 'ひらく'}</span>
+          </button>
+        </h3>
+        ${open ? `<div class="stack" id="done-list">${doneChars.map(doneCard).join('')}</div>` : ''}`;
+      })() : ''}
 
       <div class="card accounts-card">
         <div class="section-head tight">
@@ -1499,6 +1517,10 @@ const actions = {
     addOpen = !open;
     render();
     if (addOpen) $('[data-form="add-char"] input[name="name"]')?.focus();
+  },
+  'done-fold'() {
+    setUiDoneFolded(!uiDoneFolded);
+    render();
   },
   density(el) {
     setUiCompact(el.dataset.value === 'compact');

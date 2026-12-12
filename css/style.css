@@ -673,6 +673,18 @@ dialog.sheet::backdrop { background: rgba(0, 0, 0, .45); }
 .stat.ok b { color: var(--ok); }
 
 .group-title { font-size: .78rem; font-weight: 800; letter-spacing: .05em; color: var(--muted); margin: 20px 4px 8px; }
+.done-fold-title { margin-left: 0; margin-right: 0; }
+.done-fold {
+  display: flex; align-items: center; gap: 6px; width: 100%; min-height: 40px; padding: 6px 4px;
+  background: none; border: 0; border-radius: 8px; font: inherit; color: inherit; letter-spacing: inherit;
+  text-align: left; cursor: pointer;
+}
+.done-fold:disabled { cursor: default; }
+.done-fold:focus-visible { outline: 2px solid var(--primary); outline-offset: 1px; }
+.done-fold-arrow { display: inline-block; transition: transform .15s ease; }
+.done-fold.is-open .done-fold-arrow { transform: rotate(90deg); }
+.done-fold-hint { margin-left: auto; font-weight: 700; letter-spacing: 0; opacity: .8; }
+@media (prefers-reduced-motion: reduce) { .done-fold-arrow { transition: none; } }
 
 .bank-hit { border: 1.5px solid transparent; }
 .bank-hit.is-complete { border-color: var(--ok); }
