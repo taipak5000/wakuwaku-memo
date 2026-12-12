@@ -34,6 +34,16 @@ self.addEventListener('activate', (event) => {
   })());
 });
 
+// 裏側で最新版を取りに行くときは、ブラウザ自身の一時保存（最大10分ほど残る）を使わず、
+// 毎回サイトに「変わったか」を確かめる。変わっていなければ短い返事だけで済む。
+// ページ本体（navigate）のリクエストは設定を足して作り直せないため、URL から作り直す。
+function freshRequest(req) {
+  if (req.mode === 'navigate') {
+    return new Request(req.url, { cache: 'no-cache', credentials: 'same-origin' });
+  }
+  return new Request(req, { cache: 'no-cache' });
+}
+
 self.addEventListener('fetch', event => {
   const req = event.request;
   if (req.method !== 'GET') return;
@@ -44,7 +54,7 @@ self.addEventListener('fetch', event => {
     const cached = await caches.match(req);
     const revalidate = (async () => {
       try {
-        const res = await fetch(req);
+        const res = await fetch(freshRequest(req));
         if (res && res.ok) {
           const cache = await caches.open(CACHE_NAME);
           cache.put(req, res.clone());
