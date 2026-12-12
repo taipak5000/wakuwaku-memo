@@ -1012,6 +1012,30 @@ a.wish { text-decoration: none; }
 }
 .quick-done:active { transform: scale(0.95); }
 
+/* 実ごとの絞り込み：横にスクロールする1行のチップ（固定ツールバーの高さを増やしすぎない） */
+.fruit-filter {
+  display: flex; align-items: center; gap: 6px;
+  overflow-x: auto; -webkit-overflow-scrolling: touch;
+  scrollbar-width: none;
+  margin: 0 -10px; padding: 2px 10px;
+}
+.fruit-filter::-webkit-scrollbar { display: none; }
+.fruit-filter-label { flex: none; font-size: .82rem; font-weight: 700; color: var(--muted); }
+.ff-chip {
+  flex: none; appearance: none; cursor: pointer; font: inherit;
+  display: inline-flex; align-items: baseline; gap: 5px;
+  font-size: .82rem; font-weight: 700;
+  min-height: 34px; padding: 4px 12px; border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface); color: var(--text);
+}
+.ff-chip b { font-size: .74rem; color: var(--muted); }
+.ff-chip.on { background: var(--accent-soft); border-color: var(--accent); color: var(--accent); }
+.ff-chip.on b { color: var(--accent); }
+.ff-reset { margin-left: 8px; min-height: 32px; }
+.todo-row.is-match { background: var(--accent-soft); }
+.wish.is-match { box-shadow: 0 0 0 2px var(--accent); }
+
 @media (max-width: 380px) {
   .toolbar { top: 50px; }
 }

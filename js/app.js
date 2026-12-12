@@ -140,6 +140,7 @@ let saveTimer = null;
 
 let charQuery = '';   // キャラ画面の検索文字
 let charSort = 'smart'; // smart | name | remaining | near
+let charFruit = '';   // キャラ画面の実の絞り込み（'' = すべて。選んだ実が未完了で残っているキャラだけを出す）
 let bankQuery = '';   // バンク画面の検索文字
 let addOpen = null;   // キャラ追加フォームの開閉（null = キャラが0体なら開く）
 
@@ -478,7 +479,7 @@ function fruitLine(c, ref, p, f) {
   const bind = `data-rchar="${esc(ref.char.id)}" data-k="${ref.k}"`;
   const qbind = bind;
   return `
-    <li class="todo-row status-${esc(p.status)}">
+    <li class="todo-row status-${esc(p.status)}${charFruit && p.fruitId === charFruit ? ' is-match' : ''}">
       <div class="todo-main">
         <b>${esc(f.short)}</b>
         ${p.status !== 'done' && bankBest(c, p.fruitId) ? `<span class="badge in-bank">バンクに${esc(bankBest(c, p.fruitId))}</span>` : ''}
@@ -530,6 +531,24 @@ function viewChars() {
   });
   const inAccount = state.characters.filter((c) => charFilter === 'all' || c.accountId === charFilter);
 
+  // ---- 実ごとの絞り込み（アカウント内の厳選中キャラで、未完了の実を数える） ----
+  if (charFruit && !fruitById(charFruit)) charFruit = '';
+  const fruitCounts = new Map();
+  for (const c of inAccount) {
+    if (c.done) continue;
+    const seen = new Set();
+    for (const p of c.plans) {
+      if (!p.fruitId || p.status === 'done' || seen.has(p.fruitId) || !fruitById(p.fruitId)) continue;
+      seen.add(p.fruitId);
+      fruitCounts.set(p.fruitId, (fruitCounts.get(p.fruitId) || 0) + 1);
+    }
+  }
+  if (charFruit && !fruitCounts.has(charFruit)) fruitCounts.set(charFruit, 0);
+  const fruitIndex = (id) => { const i = allFruits().findIndex((f) => f.id === id); return i < 0 ? 999 : i; };
+  const fruitChips = [...fruitCounts.entries()].sort((x, y) => (y[1] - x[1]) || (fruitIndex(x[0]) - fruitIndex(y[0])));
+  const fruitHas = (c) => !charFruit || (!c.done && c.plans.some((p) => p.fruitId === charFruit && p.status !== 'done'));
+  const pickedFruit = charFruit ? fruitById(charFruit) : null;
+
   // ---- 検索（キャラ名・実の名前） ----
   const q = charQuery.trim().toLowerCase();
   const matches = (c) => {
@@ -547,7 +566,7 @@ function viewChars() {
   const bankReady = openAll.filter((c) => bankPlanFor(c));
 
   const doneCharsAll = inAccount.filter((c) => c.done).sort((x, y) => y.doneAt - x.doneAt);
-  const doneChars = doneCharsAll.filter(matches);
+  const doneChars = charFruit ? [] : doneCharsAll.filter(matches);
   const sortGroups = (list) => {
     const arr = [...list];
     if (charSort === 'name') arr.sort((x, y) => x.c.name.localeCompare(y.c.name, 'ja'));
@@ -566,7 +585,7 @@ function viewChars() {
       const dy = y.rows.some((r) => r.p.status === 'doing') ? 0 : 1;
       return dx - dy || x.c.name.localeCompare(y.c.name, 'ja');
     })
-    .filter((g) => matches(g.c)));
+    .filter((g) => matches(g.c) && fruitHas(g.c)));
   const prioritized = groups.filter((g) => g.c.priority);
   const others = groups.filter((g) => !g.c.priority);
   const nextUp = groups.filter((g) => g.c.priority || g.rows.some((r) => r.p.status === 'doing')).slice(0, 5);
@@ -581,7 +600,7 @@ function viewChars() {
         </span>
       </div>
       ${rows.length ? `<div class="wish-list">${rows.map((r) =>
-        `<a class="wish status-${esc(r.p.status)}" href="#/char/${esc(c.id)}">${esc(r.f.short)}<small>${esc(r.p.current || 'なし')} → ${esc(r.p.target || '未設定')}・${esc(statusLabel(r.p.status))}</small></a>`).join('')}</div>`
+        `<a class="wish status-${esc(r.p.status)}${charFruit && r.p.fruitId === charFruit ? ' is-match' : ''}" href="#/char/${esc(c.id)}">${esc(r.f.short)}<small>${esc(r.p.current || 'なし')} → ${esc(r.p.target || '未設定')}・${esc(statusLabel(r.p.status))}</small></a>`).join('')}</div>`
         : `<p class="muted small">${charShow === 'open' && c.plans.some((p) => p.fruitId) ? '未完了の実はありません。' : '狙う実はまだありません。タップで詳細を開けます。'}</p>`}
       ${bankPlanFor(c) ? '<p class="compact-bank">バンクの実を移せば厳選完了できます（詳細はタップ）</p>' : ''}
       <div class="card-actions">
@@ -659,7 +678,14 @@ function viewChars() {
             <button class="${uiCompact ? 'on' : ''}" data-action="density" data-value="compact">コンパクト</button>
           </div>
         </div>
-        ${q ? `<p class="muted small">「${esc(charQuery)}」：厳選中 ${groups.length} 体・完了 ${doneChars.length} 体が見つかりました</p>` : ''}
+        ${fruitChips.length ? `
+        <div class="fruit-filter" role="group" aria-label="残っている実で絞り込む">
+          <span class="fruit-filter-label">残りの実</span>
+          <button type="button" class="ff-chip${!charFruit ? ' on' : ''}" data-action="char-fruit" data-value="" aria-pressed="${!charFruit}">すべて</button>
+          ${fruitChips.map(([id, n]) => `<button type="button" class="ff-chip${charFruit === id ? ' on' : ''}" data-action="char-fruit" data-value="${esc(id)}" aria-pressed="${charFruit === id}">${esc(fruitById(id).short)}<b>${n}</b></button>`).join('')}
+        </div>` : ''}
+        ${pickedFruit ? `<p class="muted small">「${esc(pickedFruit.short)}」がまだ残っているキャラ：${groups.length} 体${q ? '（検索とあわせて絞り込み中）' : ''}</p>`
+          : q ? `<p class="muted small">「${esc(charQuery)}」：厳選中 ${groups.length} 体・完了 ${doneChars.length} 体が見つかりました</p>` : ''}
       </div>` : '';
 
   return `
@@ -680,10 +706,12 @@ function viewChars() {
         ${[{ value: 'all', label: 'すべて' }].concat(accountChoices()).map((o) =>
           `<button class="${charFilter === o.value ? 'on' : ''}" data-action="char-filter" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}
       </div>` : ''}
+      <div id="char-list-top"></div>
       ${groups.length ? `
         ${prioritized.length ? `<h3 class="group-title">★ 優先して厳選する</h3><div class="stack">${prioritized.map(card).join('')}</div>` : ''}
         ${others.length ? `${prioritized.length ? '<h3 class="group-title">そのほか</h3>' : '<p class="muted small hint">☆を押したキャラは「優先」として上にまとまります。</p>'}
           <div class="stack">${others.map(card).join('')}</div>` : ''}`
+        : pickedFruit ? `<p class="muted">「${esc(pickedFruit.short)}」が残っているキャラはいません。<button type="button" class="btn ghost ff-reset" data-action="char-fruit" data-value="">絞り込みを外す</button></p>`
         : q ? '<p class="muted">検索に合う厳選中のキャラはいません。</p>'
         : doneCharsAll.length ? '<p class="muted">厳選中のキャラはいません。</p>'
         : state.characters.length
@@ -856,6 +884,7 @@ function render() {
   const { name, id } = currentRoute();
   const active = document.activeElement?.dataset?.fk;
   const scrollY = window.scrollY;
+  const chipScroll = $('.fruit-filter')?.scrollLeft || 0;
   const views = {
     char: () => viewChar(id),
     todo: viewChars,
@@ -887,6 +916,9 @@ function render() {
   }
   // 操作のたびの再描画でスクロール位置が飛ばないように戻す（画面遷移時は hashchange 側が先頭へ戻す）
   if (scrollY) window.scrollTo(0, scrollY);
+  // 実の絞り込みチップの横スクロール位置も戻す
+  const ff = $('.fruit-filter', app);
+  if (ff && chipScroll) ff.scrollLeft = chipScroll;
 }
 
 let lastRoute = '';
@@ -1381,6 +1413,18 @@ const actions = {
   'char-filter'(el) {
     charFilter = el.dataset.value;
     render();
+  },
+  'char-fruit'(el) {
+    const id = el.dataset.value || '';
+    charFruit = charFruit === id ? '' : id;
+    render();
+    // 一覧の下の方で絞り込んだときは、結果の先頭が見える位置まで戻す
+    const top = $('#char-list-top');
+    if (top) {
+      const bar = $('.toolbar');
+      const y = top.getBoundingClientRect().top + window.scrollY - (bar ? bar.offsetHeight : 0) - 70;
+      if (window.scrollY > y) window.scrollTo(0, Math.max(0, y));
+    }
   },
   'char-show'(el) {
     charShow = el.dataset.value === 'open' ? 'open' : 'all';
