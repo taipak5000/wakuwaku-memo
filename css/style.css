@@ -776,10 +776,18 @@ details.attrs[open] > summary { margin-bottom: 8px; }
 .add-row input { flex: 1; min-width: 0; }
 .draft-rows { display: grid; gap: 6px; }
 .draft-row { display: flex; gap: 6px; align-items: center; }
-.draft-row select[data-draft="fruitId"] { flex: 1 1 auto; min-width: 0; }
+.draft-fruit {
+  flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 8px;
+  padding: 6px 12px; border-radius: 999px; background: var(--primary-soft); color: var(--primary-text);
+  font-size: .9rem; font-weight: 700; overflow-wrap: anywhere;
+}
+.draft-fruit b {
+  flex: none; display: inline-grid; place-items: center; width: 20px; height: 20px; border-radius: 50%;
+  background: var(--primary); color: var(--primary-ink); font-size: .72rem;
+}
 .draft-row select[data-draft="target"] { flex: 0 0 104px; }
 .draft-row .icon-btn { width: 32px; height: 32px; }
-.draft-more { justify-self: start; min-height: 32px; padding: 4px 6px; }
+.add-char .draft-pick { margin-top: 0; }
 
 /* ---------- 画面内の確認 ---------- */
 
@@ -810,7 +818,6 @@ details.attrs[open] > summary { margin-bottom: 8px; }
 
 /* ---------- ほしい実をまとめて選ぶ ---------- */
 
-.draft-buttons { display: flex; flex-wrap: wrap; gap: 4px; }
 #pickNote { margin: -8px 0 10px; }
 .pick-group { margin-bottom: 14px; }
 .pick-group-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px; }

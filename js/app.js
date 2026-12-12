@@ -451,28 +451,31 @@ function bankSection(inAccount) {
 let charFilter = 'all';
 
 // 追加フォームの入力中の内容（再描画しても消えないように持っておく）
-const newDraft = () => ({ name: '', rows: [{ fruitId: '', target: DATA.defaultTarget }] });
+// 実は「まとめて選ぶ」シートで選んだものだけを rows に入れる（空の枠は作らない）
+const newDraft = () => ({ name: '', rows: [] });
 let draft = newDraft();
 
 function addForm() {
-  const rows = draft.rows.map((r, n) => `
+  const rows = draft.rows.map((r, n) => {
+    const f = fruitById(r.fruitId);
+    return `
     <div class="draft-row">
-      <select data-draft="fruitId" data-n="${n}" aria-label="ほしい実 ${n + 1}">${fruitOptions(r.fruitId, '— ほしい実 —')}</select>
-      <select data-draft="target" data-n="${n}" aria-label="目標の等級 ${n + 1}">${options(DATA.grades, r.target)}</select>
-      ${draft.rows.length > 1 ? `<button type="button" class="icon-btn" data-action="draft-remove" data-n="${n}" aria-label="この実を外す">×</button>` : ''}
-    </div>`).join('');
+      <span class="draft-fruit"><b>${n + 1}</b>${esc(f ? f.short : '（消した実）')}</span>
+      <select data-draft="target" data-n="${n}" aria-label="${esc(f ? f.short : '')}の目標の等級">${options(DATA.grades, r.target)}</select>
+      <button type="button" class="icon-btn" data-action="draft-remove" data-n="${n}" aria-label="${esc(f ? f.short : 'この実')}を外す">×</button>
+    </div>`;
+  }).join('');
   return `
     <form class="add-char card" data-form="add-char" autocomplete="off">
       <div class="add-row">
         <input name="name" data-draft="name" value="${esc(draft.name)}" maxlength="40" placeholder="キャラ名" aria-label="キャラ名" required>
         <button class="btn primary" type="submit">追加</button>
       </div>
-      <div class="draft-rows">${rows}</div>
+      ${rows ? `<div class="draft-rows">${rows}</div>` : ''}
+      ${draft.rows.length < MAX_CHAR_PLANS
+        ? `<button type="button" class="btn add-plan draft-pick" data-action="draft-pick">＋ ほしい実を選ぶ（まとめて選べます）</button>` : ''}
       <div class="draft-foot">
-        ${draft.rows.length < MAX_CHAR_PLANS || draft.rows.some((r) => !r.fruitId) ? `<span class="draft-buttons">
-          <button type="button" class="btn ghost draft-more" data-action="draft-pick">＋ まとめて選ぶ</button>
-          ${draft.rows.length < MAX_CHAR_PLANS ? '<button type="button" class="btn ghost draft-more" data-action="draft-add">＋ 1つ追加</button>' : ''}
-        </span>` : '<span></span>'}
+        <span class="muted small">${draft.rows.length ? `実 ${draft.rows.length} / ${MAX_CHAR_PLANS}` : '実はあとからでも追加できます'}</span>
         <a class="draft-setting" href="#/fruits">一覧に出す実を選ぶ</a>
       </div>
     </form>`;
@@ -1286,12 +1289,13 @@ const actions = {
     else setFruitsHidden(SPEED_HP_IDS, v === 'speed-hide');
   },
   'draft-pick'() {
-    const used = draft.rows.filter((r) => r.fruitId);
+    draft.rows = draft.rows.filter((r) => r.fruitId);
     openPicker({
-      limit: MAX_CHAR_PLANS - used.length,
-      exclude: used.map((r) => r.fruitId),
+      limit: MAX_CHAR_PLANS - draft.rows.length,
+      exclude: draft.rows.map((r) => r.fruitId),
       onDone(ids, target) {
         fillPlans(draft.rows, ids, target, (fruitId, t) => ({ fruitId, target: t }));
+        draft.rows = draft.rows.slice(0, MAX_CHAR_PLANS);
         render();
       }
     });
@@ -1325,12 +1329,6 @@ const actions = {
       toast(`あと${picker.limit - picker.picked.length}つしか選べません`);
     }
     pickToggle(ids, !allOn);
-  },
-  'draft-add'() {
-    if (draft.rows.length >= MAX_CHAR_PLANS) return;
-    draft.rows.push({ fruitId: '', target: DATA.defaultTarget });
-    render();
-    $(`[data-draft="fruitId"][data-n="${draft.rows.length - 1}"]`)?.focus();
   },
   'draft-remove'(el) {
     draft.rows.splice(Number(el.dataset.n), 1);
