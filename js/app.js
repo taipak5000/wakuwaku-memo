@@ -140,7 +140,9 @@ let saveTimer = null;
 
 let charQuery = '';   // キャラ画面の検索文字
 let charSort = 'smart'; // smart | name | remaining | near
-let charFruit = '';   // キャラ画面の実の絞り込み（'' = すべて。選んだ実が未完了で残っているキャラだけを出す）
+let charFruit = '';
+let charFruitMore = false; // 実のチップを全部出すか（狭い画面で数が多いときだけ使う）
+const FRUIT_CHIP_LIMIT = 8; // 狭い画面で最初に出すチップの数   // キャラ画面の実の絞り込み（'' = すべて。選んだ実が未完了で残っているキャラだけを出す）
 let bankQuery = '';   // バンク画面の検索文字
 let addOpen = null;   // キャラ追加フォームの開閉（null = キャラが0体なら開く）
 
@@ -546,6 +548,16 @@ function viewChars() {
   if (charFruit && !fruitCounts.has(charFruit)) fruitCounts.set(charFruit, 0);
   const fruitIndex = (id) => { const i = allFruits().findIndex((f) => f.id === id); return i < 0 ? 999 : i; };
   const fruitChips = [...fruitCounts.entries()].sort((x, y) => (y[1] - x[1]) || (fruitIndex(x[0]) - fruitIndex(y[0])));
+  // チップは折り返して並べる。広い画面では全部、狭い画面では多いときだけ先頭の数個にして「ほか」で開く
+  const narrow = typeof window.matchMedia === 'function' && window.matchMedia('(max-width: 699px)').matches;
+  const chipsFolded = narrow && fruitChips.length > FRUIT_CHIP_LIMIT + 1;
+  let chipsShown = fruitChips;
+  if (chipsFolded && !charFruitMore) {
+    chipsShown = fruitChips.slice(0, FRUIT_CHIP_LIMIT);
+    const sel = fruitChips.find(([id]) => id === charFruit);
+    if (sel && !chipsShown.includes(sel)) chipsShown = chipsShown.concat([sel]); // 選んでいる実は必ず見せる
+  }
+  const chipsHidden = fruitChips.length - chipsShown.length;
   const fruitHas = (c) => !charFruit || (!c.done && c.plans.some((p) => p.fruitId === charFruit && p.status !== 'done'));
   const pickedFruit = charFruit ? fruitById(charFruit) : null;
 
@@ -682,7 +694,9 @@ function viewChars() {
         <div class="fruit-filter" role="group" aria-label="残っている実で絞り込む">
           <span class="fruit-filter-label">残りの実</span>
           <button type="button" class="ff-chip${!charFruit ? ' on' : ''}" data-action="char-fruit" data-value="" aria-pressed="${!charFruit}">すべて</button>
-          ${fruitChips.map(([id, n]) => `<button type="button" class="ff-chip${charFruit === id ? ' on' : ''}" data-action="char-fruit" data-value="${esc(id)}" aria-pressed="${charFruit === id}">${esc(fruitById(id).short)}<b>${n}</b></button>`).join('')}
+          ${chipsShown.map(([id, n]) => `<button type="button" class="ff-chip${charFruit === id ? ' on' : ''}" data-action="char-fruit" data-value="${esc(id)}" aria-pressed="${charFruit === id}">${esc(fruitById(id).short)}<b>${n}</b></button>`).join('')}
+          ${chipsHidden ? `<button type="button" class="ff-more" data-action="char-fruit-more" aria-expanded="false">ほか ${chipsHidden} 種 ▾</button>`
+            : chipsFolded ? '<button type="button" class="ff-more" data-action="char-fruit-more" aria-expanded="true">たたむ ▴</button>' : ''}
         </div>` : ''}
         ${pickedFruit ? `<p class="muted small">「${esc(pickedFruit.short)}」がまだ残っているキャラ：${groups.length} 体${q ? '（検索とあわせて絞り込み中）' : ''}</p>`
           : q ? `<p class="muted small">「${esc(charQuery)}」：厳選中 ${groups.length} 体・完了 ${doneChars.length} 体が見つかりました</p>` : ''}
@@ -884,7 +898,6 @@ function render() {
   const { name, id } = currentRoute();
   const active = document.activeElement?.dataset?.fk;
   const scrollY = window.scrollY;
-  const chipScroll = $('.fruit-filter')?.scrollLeft || 0;
   const views = {
     char: () => viewChar(id),
     todo: viewChars,
@@ -917,8 +930,6 @@ function render() {
   // 操作のたびの再描画でスクロール位置が飛ばないように戻す（画面遷移時は hashchange 側が先頭へ戻す）
   if (scrollY) window.scrollTo(0, scrollY);
   // 実の絞り込みチップの横スクロール位置も戻す
-  const ff = $('.fruit-filter', app);
-  if (ff && chipScroll) ff.scrollLeft = chipScroll;
 }
 
 let lastRoute = '';
@@ -1425,6 +1436,10 @@ const actions = {
       const y = top.getBoundingClientRect().top + window.scrollY - (bar ? bar.offsetHeight : 0) - 70;
       if (window.scrollY > y) window.scrollTo(0, Math.max(0, y));
     }
+  },
+  'char-fruit-more'() {
+    charFruitMore = !charFruitMore;
+    render();
   },
   'char-show'(el) {
     charShow = el.dataset.value === 'open' ? 'open' : 'all';
