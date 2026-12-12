@@ -1052,3 +1052,24 @@ a.wish { text-decoration: none; }
 @media (max-width: 380px) {
   .toolbar { top: 50px; }
 }
+
+/* ---------- キャラ画面の中のわくわくバンク（折りたたみ） ---------- */
+.bank-card { padding: 8px 10px 8px 6px; scroll-margin-top: 72px; }
+.bank-card.is-open { padding-bottom: 12px; }
+.bank-card-head { display: flex; align-items: center; gap: 8px; }
+.bank-fold { flex: 1; min-width: 0; }
+.bank-fold-text { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 10px; min-width: 0; }
+.bank-fold-text b { font-size: .98rem; }
+.bank-fold-text small { font-size: .8rem; font-weight: 700; color: var(--muted); }
+.bank-add { flex: none; min-height: 36px; padding: 4px 12px; font-size: .88rem; }
+.bank-body { padding: 4px 4px 0 8px; }
+.bank-sub { font-size: .78rem; font-weight: 800; letter-spacing: .05em; color: var(--muted); margin: 10px 0 6px; }
+.bank-ready { list-style: none; margin: 0 0 4px; padding: 0; display: grid; gap: 6px; }
+.bank-ready li {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: 12px; background: var(--ok-soft);
+}
+.bank-ready-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.bank-ready-picks { font-size: .84rem; color: var(--muted); }
+.bank-ready-picks .below { color: var(--accent); }
+.bank-move { flex: none; min-height: 34px; padding: 4px 10px; font-size: .85rem; background: var(--ok); color: #fff; }

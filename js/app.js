@@ -143,7 +143,7 @@ let charSort = 'smart'; // smart | name | remaining | near
 let charFruit = '';
 let charFruitMore = false; // 実のチップを全部出すか（狭い画面で数が多いときだけ使う）
 const FRUIT_CHIP_LIMIT = 8; // 狭い画面で最初に出すチップの数   // キャラ画面の実の絞り込み（'' = すべて。選んだ実が未完了で残っているキャラだけを出す）
-let bankQuery = '';   // バンク画面の検索文字
+let bankQuery = '';   // バンクの実の検索文字
 let addOpen = null;   // キャラ追加フォームの開閉（null = キャラが0体なら開く）
 
 // 表示設定（本体データとは別のキーに保存する）
@@ -164,6 +164,13 @@ function setUiDoneFolded(v) {
   uiDoneFolded = v;
   saveUi({ doneFolded: v });
 }
+// キャラ画面の「わくわくバンク」を開いているか（初期は閉じる）
+let uiBankOpen = loadUi().bankOpen === true;
+function setUiBankOpen(v) {
+  uiBankOpen = v;
+  saveUi({ bankOpen: v });
+}
+let bankScrollPending = false; // 描画後にバンクの位置までスクロールする
 function lastExportAt() {
   try { return Number(localStorage.getItem(EXPORT_KEY)) || 0; } catch (e) { return 0; }
 }
@@ -369,16 +376,20 @@ function emptyBox(text, actionHtml = '') {
   return `<div class="empty"><p>${text}</p>${actionHtml}</div>`;
 }
 
-/* ---------- 画面：わくわくバンク ---------- */
+/* ---------- キャラ画面の中の「わくわくバンク」（折りたたみ） ---------- */
 
-function viewBank() {
-  const ready = state.characters
+// inAccount: キャラ画面で選んでいるアカウントのキャラ。バンクの実も同じアカウントに絞る
+function bankSection(inAccount) {
+  const acct = charFilter !== 'all' && (charFilter === '' || accountById(charFilter));
+  const pool = acct ? state.bank.filter((b) => b.accountId === charFilter) : state.bank;
+  const total = pool.reduce((n, b) => n + b.count, 0);
+  const ready = inAccount.filter((c) => !c.done)
     .map((c) => ({ c, picks: bankPlanFor(c) }))
     .filter((x) => x.picks)
     .sort((x, y) => (y.c.priority - x.c.priority) || x.c.name.localeCompare(y.c.name, 'ja'));
-  const total = state.bank.reduce((n, b) => n + b.count, 0);
   const bq = bankQuery.trim().toLowerCase();
-  const bankFiltered = state.bank.filter((b) => {
+  const open = uiBankOpen || !!bq;
+  const filtered = pool.filter((b) => {
     if (!bq) return true;
     const f = fruitById(b.fruitId);
     return (f && (f.short.toLowerCase().includes(bq) || f.name.toLowerCase().includes(bq)))
@@ -386,54 +397,53 @@ function viewBank() {
       || (b.memo || '').toLowerCase().includes(bq)
       || accountName(b.accountId).toLowerCase().includes(bq);
   });
-
-  const list = bankFiltered.map((b) => {
+  const list = filtered.map((b) => {
     const f = fruitById(b.fruitId);
     return `
       <li>
         <b>${esc(f ? f.short : '（消した実）')}</b>
-        <span>${state.accounts.length ? `${esc(accountName(b.accountId))}・` : ''}${esc(b.grade)}・${b.count}個${b.memo ? `・${esc(b.memo)}` : ''}</span>
+        <span>${state.accounts.length && !acct ? `${esc(accountName(b.accountId))}・` : ''}${esc(b.grade)}・${b.count}個${b.memo ? `・${esc(b.memo)}` : ''}</span>
         <span class="fruit-actions">
           <button class="icon-btn" data-action="edit-bank" data-id="${esc(b.id)}" aria-label="編集">✎</button>
           <button class="icon-btn danger" data-action="delete-bank" data-id="${esc(b.id)}" aria-label="削除">×</button>
         </span>
       </li>`;
   }).join('');
+  const meta = `実 ${total} 個${ready.length ? `・移せば完了 ${ready.length} 体` : ''}${acct && state.accounts.length ? `（${esc(accountName(charFilter))}）` : ''}`;
 
   return `
-    <section>
-      <div class="section-head">
-        <h2>わくわくバンク</h2>
-        <button class="btn primary" data-action="new-bank">＋ 実を登録</button>
+    <div class="card bank-card${open ? ' is-open' : ''}" id="bank-section">
+      <div class="bank-card-head">
+        <button type="button" class="done-fold bank-fold${open ? ' is-open' : ''}" data-action="bank-fold" aria-expanded="${open}" aria-controls="bank-body"${bq ? ' disabled' : ''}>
+          <span class="done-fold-arrow" aria-hidden="true">▸</span>
+          <span class="bank-fold-text"><b>わくわくバンク</b><small>${meta}</small></span>
+        </button>
+        <button type="button" class="btn primary bank-add" data-action="new-bank">＋ 実を登録</button>
       </div>
-      <p class="muted lead">バンクに入れている実を登録すると、残りの実をすべてバンクから移せば厳選が終わるキャラを探します。同じ候補はキャラの画面にも出るので、そこから移すこともできます。</p>
-      <div class="stats two">
-        <div class="stat"><span>バンクの実</span><b>${total}</b></div>
-        <div class="stat ok"><span>移せば完了</span><b>${ready.length}</b></div>
-      </div>
-
-      <h3 class="group-title">移せば厳選完了</h3>
-      ${ready.length ? `<div class="stack">${ready.map(({ c, picks }) => `
-        <article class="card bank-hit is-complete">
-          <div class="bank-hit-head">
-            <b><a class="plain" href="#/char/${esc(c.id)}">${esc(c.name)}</a></b>
-            ${c.accountId ? `<span class="badge account">${esc(accountName(c.accountId))}</span>` : ''}
-          </div>
-          <ul class="bank-picks">${picks.map((x) => `<li${x.below ? ' class="below"' : ''}>${esc(pickText(x))}</li>`).join('')}</ul>
-          <button class="btn primary" data-action="bank-complete" data-id="${esc(c.id)}">バンクから移して完了</button>
-        </article>`).join('')}</div>`
-        : `<p class="muted">${state.bank.length ? '残りの実をすべてバンクで埋められるキャラは、今はいません。' : 'バンクの実を登録すると、ここに候補が出ます。'}</p>`}
-
-      <div class="card">
-        <h3 class="card-title">バンクに入っている実</h3>
+      ${open ? `
+      <div id="bank-body" class="bank-body">
+        ${ready.length ? `
+        <h4 class="bank-sub">移せば厳選完了</h4>
+        <ul class="bank-ready">${ready.map(({ c, picks }) => `
+          <li>
+            <div class="bank-ready-main">
+              <a class="plain" href="#/char/${esc(c.id)}"><b>${esc(c.name)}</b></a>
+              ${c.accountId && !acct ? `<span class="badge account">${esc(accountName(c.accountId))}</span>` : ''}
+              <span class="bank-ready-picks">${picks.map((x) => `<span${x.below ? ' class="below"' : ''}>${esc(pickText(x))}</span>`).join('、')}</span>
+            </div>
+            <button type="button" class="btn bank-move" data-action="bank-complete" data-id="${esc(c.id)}">移して完了</button>
+          </li>`).join('')}
+        </ul>` : `<p class="muted small">${pool.length ? '残りの実をすべてバンクで埋められるキャラは、今はいません。' : 'バンクに入れている実を登録すると、移せば厳選が終わるキャラを探します。'}</p>`}
+        ${pool.length ? `
+        <h4 class="bank-sub">バンクに入っている実</h4>
         <div class="search-row bank-search">
           <input type="search" class="search-input" data-search="bank" data-fk="bank-search" value="${esc(bankQuery)}" placeholder="実の名前・等級・メモで検索" aria-label="バンクの実を検索">
           ${bankQuery ? '<button type="button" class="btn ghost search-clear" data-action="clear-search" data-k="bank">✕ クリア</button>' : ''}
         </div>
-        ${bq ? `<p class="muted small">${bankFiltered.length} / ${state.bank.length} 件を表示中</p>` : ''}
-        ${list ? `<ul class="fruit-list">${list}</ul>` : `<p class="muted">${state.bank.length && bq ? '検索に合う実はありません。' : 'まだ登録されていません。'}</p>`}
-      </div>
-    </section>`;
+        ${bq ? `<p class="muted small">${filtered.length} / ${pool.length} 件を表示中</p>` : ''}
+        ${list ? `<ul class="fruit-list">${list}</ul>` : '<p class="muted">検索に合う実はありません。</p>'}` : ''}
+      </div>` : ''}
+    </div>`;
 }
 
 /* ---------- 画面：キャラ（メイン：キャラ名と狙う実のメモ） ---------- */
@@ -674,7 +684,7 @@ function viewChars() {
           <div class="stat${bankReady.length ? ' ok' : ''}"><span>バンクで完了可</span><b>${bankReady.length}</b></div>
         </div>
         ${nextUp.length ? `<p class="next-up">次にやる：${nextUp.map((g) => `<a href="#/char/${esc(g.c.id)}">${esc(g.c.name)}</a>`).join('・')}</p>` : ''}
-        ${bankReady.length ? `<a class="btn summary-bank-btn" href="#/bank">バンクから移せるキャラが${bankReady.length}体います ›</a>` : ''}
+        ${bankReady.length ? `<button type="button" class="btn summary-bank-btn" data-action="bank-show">バンクから移せるキャラが${bankReady.length}体います ›</button>` : ''}
         ${backupStale() ? `<div class="backup-banner"><span>しばらくバックアップしていません。大事なメモを守るため、書き出しをおすすめします。</span><button type="button" class="btn" data-action="export">書き出す</button></div>` : ''}
       </div>` : '';
 
@@ -722,6 +732,7 @@ function viewChars() {
         </div>
       </div>
       ${summary}
+      ${bankSection(inAccount)}
       ${showAdd ? `${addForm()}${state.characters.length ? '<button type="button" class="btn ghost add-close" data-action="toggle-add">追加フォームを閉じる</button>' : ''}`
         : '<button type="button" class="btn primary add-open-btn" data-action="toggle-add">＋ キャラを追加する</button>'}
       ${toolbar}
@@ -919,15 +930,20 @@ function render() {
   const views = {
     char: () => viewChar(id),
     todo: viewChars,
-    bank: viewBank,
     chars: viewChars,
     fruits: viewFruitPicker,
     data: viewData
   };
   const app = $('#app');
+  if (name === 'bank') {
+    // バンクはキャラ画面にまとめた。古い #/bank はキャラ画面のバンクを開いて案内する
+    setUiBankOpen(true);
+    bankScrollPending = true;
+    try { history.replaceState(null, '', '#/chars'); } catch (e) { /* 書き換えられなくても表示はできる */ }
+  }
   app.innerHTML = (views[name] || viewChars)();
 
-  const tab = { char: 'chars', todo: 'chars', fruits: 'data' }[name] || name;
+  const tab = { char: 'chars', todo: 'chars', fruits: 'data', bank: 'chars' }[name] || name;
   $$('.tabbar a').forEach((a) => {
     const on = a.dataset.tab === tab;
     a.classList.toggle('active', on);
@@ -955,8 +971,17 @@ window.addEventListener('hashchange', () => {
   const r = location.hash;
   render();
   if (r !== lastRoute) window.scrollTo(0, 0);
-  lastRoute = r;
+  lastRoute = location.hash; // #/bank は #/chars に書き換わる
+  scrollToBankIfPending();
 });
+
+// 描画のあとでバンクの位置まで動かす（古い #/bank やサマリーのボタンから来たとき）
+function scrollToBankIfPending() {
+  if (!bankScrollPending) return;
+  bankScrollPending = false;
+  const el = document.getElementById('bank-section');
+  if (el && typeof el.scrollIntoView === 'function') el.scrollIntoView({ block: 'start', behavior: 'smooth' });
+}
 
 /* ---------- ダイアログ ---------- */
 
@@ -1522,6 +1547,16 @@ const actions = {
     setUiDoneFolded(!uiDoneFolded);
     render();
   },
+  'bank-fold'() {
+    setUiBankOpen(!uiBankOpen);
+    render();
+  },
+  'bank-show'() {
+    setUiBankOpen(true);
+    bankScrollPending = true;
+    render();
+    scrollToBankIfPending();
+  },
   density(el) {
     setUiCompact(el.dataset.value === 'compact');
     render();
@@ -1740,8 +1775,9 @@ window.addEventListener('offline', updateOnline);
 function init() {
   $('#raceList').innerHTML = DATA.races.map((r) => `<option value="${esc(r)}"></option>`).join('');
   updateOnline();
-  lastRoute = location.hash;
   render();
+  lastRoute = location.hash;
+  scrollToBankIfPending();
 
   // 別タブで変更されたら読み直す
   window.addEventListener('storage', (e) => {
