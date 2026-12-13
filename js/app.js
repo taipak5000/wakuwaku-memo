@@ -12,6 +12,7 @@ const THEME_KEY = 'wakuwaku-memo:theme';
 const UI_KEY = 'wakuwaku-memo:ui-v1';
 const EXPORT_KEY = 'wakuwaku-memo:lastExport';
 const BOND_SCOPES = ['race', 'hit', 'type'];
+const HISTORY_MAX = 5000; // 完了の記録を残す最大件数（古いものから消える）
 
 const $ = (sel, el = document) => el.querySelector(sel);
 const $$ = (sel, el = document) => Array.from(el.querySelectorAll(sel));
@@ -23,7 +24,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 /* ---------- 状態 ---------- */
 
 function defaultState() {
-  return { version: 1, settings: { slotCount: 3, hiddenFruits: [] }, characters: [], customFruits: [], bank: [], accounts: [] };
+  return { version: 1, settings: { slotCount: 3, hiddenFruits: [] }, characters: [], customFruits: [], bank: [], accounts: [], history: [] };
 }
 
 function emptyPlan() {
@@ -121,6 +122,29 @@ function normalize(raw) {
       memo: String(b.memo ?? '').slice(0, 60),
       accountId: accountOk(b.accountId)
     }));
+
+  // 完了にした実の記録（週ごとの進捗グラフに使う）。1件 = 実を1つ完了にしたこと
+  if (Array.isArray(raw.history)) {
+    s.history = raw.history
+      .filter((h) => h && typeof h === 'object' && h.fruitId)
+      .map((h) => ({
+        at: Math.max(0, Number(h.at) || 0), // 0 は「記録を始める前の完了で、日付が分からない」
+        charId: String(h.charId ?? ''),
+        fruitId: String(h.fruitId),
+        accountId: accountOk(h.accountId)
+      }));
+  } else {
+    // 記録の項目がない古いデータは、今完了している実から作る。
+    // 厳選完了のキャラはその完了日、それ以外は日付が分からないので 0 にする
+    for (const c of s.characters) {
+      for (const pl of c.plans) {
+        if (!pl.fruitId || pl.status !== 'done') continue;
+        s.history.push({ at: c.done && c.doneAt ? c.doneAt : 0, charId: c.id, fruitId: pl.fruitId, accountId: c.accountId });
+      }
+    }
+  }
+  s.history.sort((x, y) => x.at - y.at);
+  if (s.history.length > HISTORY_MAX) s.history = s.history.slice(-HISTORY_MAX);
   return s;
 }
 
@@ -135,6 +159,85 @@ function loadState() {
 
 let state = loadState();
 let saveTimer = null;
+
+/* ---------- 完了の記録 ----------
+   保存のたびに「完了している実」の数を前回と比べ、増えた分を記録に足す。
+   どの操作（✓ 完了にする・状態の変更・厳選完了・バンクから移す）でも同じように残る。
+   取り消し・読み込み・別タブの変更などで state ごと入れ替わったときは、比べ直さずに基準だけ取り直す
+   （入れ替わった state には、その時点の記録が入っているため）。 */
+
+let doneBase = null; // { ref: 比べた state, counts: Map<キャラID\n実ID, 完了数> }
+
+function doneCounts(s) {
+  const m = new Map();
+  for (const c of s.characters) {
+    for (const p of c.plans) {
+      if (!p.fruitId || p.status !== 'done') continue;
+      const k = `${c.id}\n${p.fruitId}`;
+      m.set(k, (m.get(k) || 0) + 1);
+    }
+  }
+  return m;
+}
+
+function latestHistoryIndex(charId, fruitId) {
+  for (let i = state.history.length - 1; i >= 0; i--) {
+    const h = state.history[i];
+    if (h.charId === charId && h.fruitId === fruitId) return i;
+  }
+  return -1;
+}
+
+// state が丸ごと入れ替わっていたら、比べる基準を取り直す（描画のたびにも確かめる）
+function ensureHistoryBase() {
+  if (doneBase && doneBase.ref === state) return false;
+  doneBase = { ref: state, counts: doneCounts(state) };
+  return true;
+}
+
+function syncHistory() {
+  if (ensureHistoryBase()) return;
+  const now = doneCounts(state);
+  const prev = doneBase.counts;
+  const t = Date.now();
+  const added = [];   // 新しく完了になった [charId, fruitId]
+  const removed = []; // 実を外した・キャラを消したなどで、完了の実がなくなった [charId, fruitId]
+  for (const [k, n] of now) {
+    const [charId, fruitId] = k.split('\n');
+    for (let i = (prev.get(k) || 0); i < n; i++) added.push([charId, fruitId]);
+  }
+  for (const [k, n] of prev) {
+    const [charId, fruitId] = k.split('\n');
+    const lost = n - (now.get(k) || 0);
+    if (lost <= 0) continue;
+    const c = charById(charId);
+    const stillPlanned = c && c.plans.some((p) => p.fruitId === fruitId && p.status !== 'done');
+    for (let i = 0; i < lost; i++) {
+      if (stillPlanned) {
+        // 完了から別の状態に戻した（付け間違いの直し）なら、いちばん新しい記録を消す
+        const at = latestHistoryIndex(charId, fruitId);
+        if (at >= 0) state.history.splice(at, 1);
+      } else {
+        removed.push([charId, fruitId]);
+      }
+    }
+  }
+  for (const [charId, fruitId] of added) {
+    // 完了の実を別の実に付け替えた場合は、記録の実を付け替えるだけにする（二重に数えない）
+    const swap = removed.findIndex(([cid]) => cid === charId);
+    if (swap >= 0) {
+      const [, oldFruit] = removed.splice(swap, 1)[0];
+      const at = latestHistoryIndex(charId, oldFruit);
+      if (at >= 0) { state.history[at].fruitId = fruitId; continue; }
+    }
+    const c = charById(charId);
+    state.history.push({ at: t, charId, fruitId, accountId: c ? c.accountId : '' });
+  }
+  // 実を外した・キャラを消した場合は、完了した事実として記録を残す
+  if (state.history.length > HISTORY_MAX) state.history = state.history.slice(-HISTORY_MAX);
+  doneBase.counts = now;
+}
+syncHistory(); // 読み込んだ時点を基準にする
 
 /* ---------- 表示だけの状態（本体データには入れない） ---------- */
 
@@ -192,6 +295,7 @@ function writeNow() {
 }
 
 function save() {
+  syncHistory();
   clearTimeout(saveTimer);
   saveTimer = setTimeout(writeNow, 150);
 }
@@ -686,6 +790,7 @@ function viewChars() {
           <div class="stat"><span>残りの実</span><b>${remainCount}</b></div>
           <div class="stat${bankReady.length ? ' ok' : ''}"><span>バンクで完了可</span><b>${bankReady.length}</b></div>
         </div>
+        ${progressLink()}
         ${nextUp.length ? `<p class="next-up">次にやる：${nextUp.map((g) => `<a href="#/char/${esc(g.c.id)}">${esc(g.c.name)}</a>`).join('・')}</p>` : ''}
         ${bankReady.length ? `<button type="button" class="btn summary-bank-btn" data-action="bank-show">バンクから移せるキャラが${bankReady.length}体います ›</button>` : ''}
         ${backupStale() ? `<div class="backup-banner"><span>しばらくバックアップしていません。大事なメモを守るため、書き出しをおすすめします。</span><button type="button" class="btn" data-action="export">書き出す</button></div>` : ''}
@@ -868,6 +973,142 @@ function viewFruitPicker() {
     </section>`;
 }
 
+/* ---------- 画面：進捗（週ごとの完了数） ---------- */
+
+let progressWeeks = 12; // グラフに出す週の数（12 | 26）
+const DAY = 24 * 60 * 60 * 1000;
+
+// その日を含む週の月曜 0 時
+function weekStart(t) {
+  const d = new Date(t);
+  d.setHours(0, 0, 0, 0);
+  d.setDate(d.getDate() - ((d.getDay() + 6) % 7));
+  return d.getTime();
+}
+function addWeeks(t, n) {
+  const d = new Date(t);
+  d.setDate(d.getDate() + n * 7);
+  return d.getTime();
+}
+const shortDate = (t) => { const d = new Date(t); return `${d.getMonth() + 1}/${d.getDate()}`; };
+
+// アカウントで絞っているときは、そのアカウントのキャラの記録だけにする（消したキャラは記録したときのアカウント）
+function historyInAccount() {
+  if (charFilter === 'all') return state.history;
+  return state.history.filter((h) => (charById(h.charId)?.accountId ?? h.accountId) === charFilter);
+}
+
+// 週ごとの完了数（古い順）。weeks 週ぶん、今週まで
+function weeklyCounts(list, weeks) {
+  const thisWeek = weekStart(Date.now());
+  const starts = [];
+  for (let i = weeks - 1; i >= 0; i--) starts.push(addWeeks(thisWeek, -i));
+  const index = new Map(starts.map((t, i) => [t, i]));
+  const counts = starts.map(() => 0);
+  for (const h of list) {
+    if (!h.at) continue;
+    const i = index.get(weekStart(h.at));
+    if (i !== undefined) counts[i] += 1;
+  }
+  return starts.map((t, i) => ({ start: t, count: counts[i] }));
+}
+
+// キャラ画面のサマリーに出す「今週の完了」
+function progressLink() {
+  const list = historyInAccount();
+  const [last, cur] = weeklyCounts(list, 2);
+  const total = list.length;
+  return `
+        <a class="progress-link" href="#/progress">
+          <span class="progress-link-main">今週の完了<b>${cur.count}</b><small>個</small></span>
+          <span class="progress-link-sub">${total ? `先週 ${last.count} 個・週ごとのグラフ` : 'ここに週ごとの完了数がたまります'}</span>
+          <span aria-hidden="true" class="progress-link-arrow">›</span>
+        </a>`;
+}
+
+function viewProgress() {
+  if (charFilter !== 'all' && charFilter !== '' && !accountById(charFilter)) charFilter = 'all';
+  const list = historyInAccount();
+  const weeks = weeklyCounts(list, progressWeeks);
+  const cur = weeks[weeks.length - 1];
+  const prev = weeks[weeks.length - 2];
+  const sum = weeks.reduce((n, w) => n + w.count, 0);
+  const max = Math.max(1, ...weeks.map((w) => w.count));
+  const undated = list.filter((h) => !h.at).length;
+  const firstAt = list.find((h) => h.at)?.at || 0;
+  // 記録を始めた週より前の週は「記録なし」として薄く出す（0 個と区別する）
+  const firstWeek = firstAt ? weekStart(firstAt) : weekStart(Date.now());
+  const labelEvery = progressWeeks > 12 ? 4 : 1;
+  const diff = cur.count - prev.count;
+
+  const bars = weeks.map((w, i) => {
+    const isCur = i === weeks.length - 1;
+    const before = w.start < firstWeek;
+    const h = w.count ? Math.max(4, Math.round((w.count / max) * 100)) : 0;
+    const showLabel = isCur || (weeks.length - 1 - i) % labelEvery === 0;
+    return `
+          <div class="pg-col${isCur ? ' is-current' : ''}${before ? ' is-before' : ''}" title="${shortDate(w.start)}〜の週：${w.count} 個">
+            <span class="pg-num">${w.count || (before ? '' : '0')}</span>
+            <span class="pg-bar-wrap"><span class="pg-bar" style="height:${h}%"></span></span>
+            <span class="pg-label">${showLabel ? (isCur ? '今週' : shortDate(w.start)) : ''}</span>
+          </div>`;
+  }).join('');
+
+  const recent = list.filter((h) => h.at).slice(-10).reverse();
+  const recentHtml = recent.length ? `
+      <div class="card">
+        <h3 class="card-title">最近完了にした実</h3>
+        <ul class="pg-recent">
+          ${recent.map((h) => {
+            const c = charById(h.charId);
+            const f = fruitById(h.fruitId);
+            const d = new Date(h.at);
+            return `<li>
+              <span class="pg-date">${d.getMonth() + 1}/${d.getDate()}</span>
+              <span class="pg-what">${c ? `<a class="plain" href="#/char/${esc(c.id)}">${esc(c.name)}</a>` : '<span class="muted">（削除したキャラ）</span>'}</span>
+              <span class="pg-fruit">${esc(f ? f.short : '（消した実）')}</span>
+            </li>`;
+          }).join('')}
+        </ul>
+      </div>` : '';
+
+  return `
+    <section>
+      <a class="back" href="#/chars">‹ キャラ</a>
+      <div class="section-head">
+        <h2>週ごとの進捗</h2>
+        <div class="seg" role="group" aria-label="グラフの期間">
+          <button class="${progressWeeks === 12 ? 'on' : ''}" data-action="progress-weeks" data-value="12">12週</button>
+          <button class="${progressWeeks === 26 ? 'on' : ''}" data-action="progress-weeks" data-value="26">半年</button>
+        </div>
+      </div>
+      ${state.accounts.length ? `
+      <div class="seg wrap" role="group" aria-label="アカウントで絞り込む">
+        ${[{ value: 'all', label: 'すべて' }].concat(accountChoices()).map((o) =>
+          `<button class="${charFilter === o.value ? 'on' : ''}" data-action="char-filter" data-value="${esc(o.value)}">${esc(o.label)}</button>`).join('')}
+      </div>` : ''}
+      <div class="stats progress-stats">
+        <div class="stat"><span>今週</span><b>${cur.count}</b></div>
+        <div class="stat"><span>先週</span><b>${prev.count}</b></div>
+        <div class="stat"><span>${progressWeeks === 12 ? '12週' : '半年'}の合計</span><b>${sum}</b></div>
+      </div>
+      <div class="card">
+        <h3 class="card-title">完了にした実の数（週ごと）<small>週は月曜はじまり。${cur.count || prev.count ? (diff > 0 ? `先週より ${diff} 個多いペースです。` : diff < 0 ? `先週は ${prev.count} 個でした。` : '先週と同じペースです。') : ''}</small></h3>
+        <div class="pg-chart${progressWeeks > 12 ? ' is-dense' : ''}" role="img" aria-label="週ごとの完了数：${weeks.map((w) => `${shortDate(w.start)}の週 ${w.count}個`).join('、')}">
+          ${bars}
+        </div>
+        ${list.some((h) => h.at) ? '' : '<p class="muted small">まだ記録がありません。実を「完了」にすると、その週の数に入ります。</p>'}
+      </div>
+      ${recentHtml}
+      <div class="card">
+        <h3 class="card-title">数え方</h3>
+        <p class="muted">実を「完了」にした日（✓ 完了にする・状態の変更・厳選完了・バンクから移す）で数えます。完了を別の状態に戻すと、その記録も消えます。キャラを削除したり実を外したりしても、完了した記録は残ります。</p>
+        ${undated ? `<p class="muted">記録を始める前から完了していた実が ${undated} 個あります。完了した日が分からないため、グラフには入れていません。</p>` : ''}
+        <p class="muted small">記録はメモのデータと一緒に保存され、書き出したファイルにも入ります。</p>
+      </div>
+    </section>`;
+}
+
 /* ---------- 画面：データ ---------- */
 
 function viewData() {
@@ -927,6 +1168,7 @@ function currentRoute() {
 }
 
 function render() {
+  ensureHistoryBase(); // 別タブの変更・読み込みなどで入れ替わった直後の操作も取りこぼさない
   const { name, id } = currentRoute();
   const active = document.activeElement?.dataset?.fk;
   const scrollY = window.scrollY;
@@ -935,6 +1177,7 @@ function render() {
     todo: viewChars,
     chars: viewChars,
     fruits: viewFruitPicker,
+    progress: viewProgress,
     data: viewData
   };
   const app = $('#app');
@@ -946,7 +1189,7 @@ function render() {
   }
   app.innerHTML = (views[name] || viewChars)();
 
-  const tab = { char: 'chars', todo: 'chars', fruits: 'data', bank: 'chars' }[name] || name;
+  const tab = { char: 'chars', todo: 'chars', fruits: 'data', bank: 'chars', progress: 'chars' }[name] || name;
   $$('.tabbar a').forEach((a) => {
     const on = a.dataset.tab === tab;
     a.classList.toggle('active', on);
@@ -1464,6 +1707,10 @@ const actions = {
   },
   'char-filter'(el) {
     charFilter = el.dataset.value;
+    render();
+  },
+  'progress-weeks'(el) {
+    progressWeeks = el.dataset.value === '26' ? 26 : 12;
     render();
   },
   'char-fruit'(el) {
