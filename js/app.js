@@ -1289,6 +1289,24 @@ $('#bankForm').addEventListener('submit', (e) => {
   toast(n ? `バンクから移せば厳選完了になるキャラが${n}体います` : 'バンクに登録しました');
 });
 
+// バンクへまとめて登録するときの等級（あとから ✎ で変えられる）
+const BANK_GRADE = DATA.defaultTarget;
+
+// 選んだ実を1つずつバンクへ入れる。同じ実・等級・メモ・アカウントのものがあれば個数を足す
+function addToBank(fruitIds, accountId) {
+  for (const fruitId of fruitIds) {
+    if (!fruitById(fruitId)) continue;
+    const same = state.bank.find((x) => x.fruitId === fruitId && x.grade === BANK_GRADE
+      && x.memo === '' && x.accountId === accountId);
+    if (same) same.count = Math.min(99, same.count + 1);
+    else state.bank.push({ id: uid(), fruitId, grade: BANK_GRADE, count: 1, memo: '', accountId });
+  }
+  save();
+  render();
+  const n = state.characters.filter((c) => bankPlanFor(c)).length;
+  toast(`バンクに実を${fruitIds.length}つ登録しました${n ? `。移せば厳選完了になるキャラが${n}体います` : ''}`);
+}
+
 // キャラ一覧をアカウントで絞り込んでいるときは、新しく登録するものもそのアカウントにする
 const defaultAccount = () => (charFilter !== 'all' && accountById(charFilter) ? charFilter : '');
 
@@ -1327,17 +1345,22 @@ function themeSetting() {
 
 /* ---------- ほしい実をまとめて選ぶシート ---------- */
 
-let picker = null; // { picked: [], limit, exclude: Set, onDone(fruitIds, target) }
+let picker = null; // { picked: [], limit, exclude: Set, bank, onDone(fruitIds, target, accountId) }
 
-// limit は選べる残りの数、exclude はすでに選んでいる実（一覧に出さない）
-function openPicker({ limit, exclude = [], onDone }) {
+// limit は選べる残りの数、exclude はすでに選んでいる実（一覧に出さない）。
+// bank: true はわくわくバンクへの登録用（数の上限なし・等級は選ばせない・アカウントを選ぶ）
+function openPicker({ limit, exclude = [], bank = false, onDone }) {
   if (limit <= 0) {
     toast(`実は${MAX_CHAR_PLANS}つまでです`);
     return;
   }
-  picker = { picked: [], limit, exclude: new Set(exclude), onDone };
+  picker = { picked: [], limit, exclude: new Set(exclude), bank, onDone };
   const form = $('#pickForm');
   form.elements.target.innerHTML = options(DATA.grades, DATA.defaultTarget);
+  form.elements.target.closest('.field').hidden = bank;
+  form.elements.account.innerHTML = options(accountChoices(), defaultAccount());
+  form.elements.account.closest('.field').hidden = !bank || !state.accounts.length;
+  $('#pickTitle').textContent = bank ? 'バンクに入れる実を選ぶ' : 'ほしい実をまとめて選ぶ';
   renderPicker();
   $('#pickDialog').showModal();
 }
@@ -1346,7 +1369,9 @@ function renderPicker() {
   if (!picker) return;
   const fruits = allFruits().filter((f) => !isHiddenFruit(f.id) && !picker.exclude.has(f.id));
   const full = picker.picked.length >= picker.limit;
-  $('#pickNote').textContent = `あと${picker.limit}つまで選べます。タップした順に追加します。`;
+  $('#pickNote').textContent = picker.bank
+    ? `まとめて選べます。等級は${BANK_GRADE.replace('特級', '')}で登録し、あとから ✎ で変えられます。`
+    : `あと${picker.limit}つまで選べます。タップした順に追加します。`;
   $('#pickBody').innerHTML = FRUIT_GROUPS.map(([label, test]) => {
     const list = fruits.filter(test);
     if (!list.length) return '';
@@ -1368,7 +1393,9 @@ function renderPicker() {
       </div>`;
   }).join('') || '<p class="muted">選べる実がありません。「データ → ほしい実の一覧に出す実」で表示する実を増やせます。</p>';
   const ok = $('#pickOk');
-  ok.textContent = picker.picked.length ? `${picker.picked.length}つ追加する` : '追加する';
+  ok.textContent = picker.bank
+    ? (picker.picked.length ? `${picker.picked.length}つ登録する` : '登録する')
+    : (picker.picked.length ? `${picker.picked.length}つ追加する` : '追加する');
   ok.disabled = !picker.picked.length;
 }
 
@@ -1386,9 +1413,10 @@ $('#pickForm').addEventListener('submit', (e) => {
   if (!picker?.picked.length) return;
   const { picked, onDone } = picker;
   const target = e.target.elements.target.value;
+  const account = e.target.elements.account.value;
   picker = null;
   closeSheet($('#pickDialog'));
-  onDone(picked, target);
+  onDone(picked, target, accountById(account) ? account : '');
 });
 
 $('#pickDialog').addEventListener('close', () => { picker = null; });
@@ -1652,7 +1680,7 @@ const actions = {
     }
   },
   'new-bank'() {
-    openBankDialog(null);
+    openPicker({ limit: Infinity, bank: true, onDone: (ids, _t, accountId) => addToBank(ids, accountId) });
   },
   'edit-bank'(el) {
     openBankDialog(state.bank.find((b) => b.id === el.dataset.id));
