@@ -9,6 +9,7 @@ const PRECACHE = [
   './index.html',
   './css/style.css',
   './js/data.js',
+  './js/rank-data.js',
   './js/app.js',
   './manifest.webmanifest',
   './icons/icon-192.png',

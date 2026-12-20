@@ -1109,6 +1109,184 @@ function viewProgress() {
     </section>`;
 }
 
+/* ---------- 画面：ランク計算 ---------- */
+
+// 入力した値は本体データとは別のキーに保存する（メモのデータ形式には影響しない）
+const RANK_KEY = 'wakuwaku-memo:rank-v1';
+const RANK_FIELDS = ['cur', 'left', 'target', 'runMin', 'runSec', 'exp', 'dayHour', 'dayMin'];
+function loadRankInput() {
+  try {
+    const o = JSON.parse(localStorage.getItem(RANK_KEY) || '{}');
+    const out = {};
+    RANK_FIELDS.forEach((k) => { out[k] = o && typeof o[k] === 'string' ? o[k].slice(0, 12) : ''; });
+    return out;
+  } catch (e) {
+    return Object.fromEntries(RANK_FIELDS.map((k) => [k, '']));
+  }
+}
+let rankInput = loadRankInput();
+let rankStart = ''; // 始める日（保存しない。空なら今日）
+function saveRankInput() {
+  try { localStorage.setItem(RANK_KEY, JSON.stringify(rankInput)); } catch (e) { /* 保存できなくても計算はできる */ }
+}
+
+const fmtNum = (n) => Math.round(n).toLocaleString('ja-JP');
+// 数字の欄を読む（空・数字以外は null）。全角数字やカンマも受け付ける
+function rankNum(v) {
+  const s = String(v ?? '').replace(/[０-９．]/g, (c) => String.fromCharCode(c.charCodeAt(0) - 0xFEE0)).replace(/[,，\s]/g, '');
+  if (s === '') return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+function fmtDuration(sec) {
+  const m = Math.ceil(sec / 60);
+  const h = Math.floor(m / 60);
+  const mm = m % 60;
+  if (!h) return `${mm}分`;
+  return mm ? `${fmtNum(h)}時間${mm}分` : `${fmtNum(h)}時間`;
+}
+function todayStr() {
+  const d = new Date();
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+}
+function fmtDay(d) {
+  const w = '日月火水木金土'[d.getDay()];
+  const y = d.getFullYear() !== new Date().getFullYear() ? `${d.getFullYear()}年` : '';
+  return `${y}${d.getMonth() + 1}月${d.getDate()}日（${w}）`;
+}
+
+// 入力から計算する。{ errors, notes, ...結果 } を返す
+function rankCalc(inp) {
+  const R = RANK_DATA;
+  const cur = rankNum(inp.cur);
+  const target = rankNum(inp.target);
+  const left = rankNum(inp.left);
+  const exp = rankNum(inp.exp);
+  const runSec = (rankNum(inp.runMin) || 0) * 60 + (rankNum(inp.runSec) || 0);
+  const daySec = (rankNum(inp.dayHour) || 0) * 3600 + (rankNum(inp.dayMin) || 0) * 60;
+  const out = { errors: [], notes: [] };
+
+  if (cur === null || target === null) {
+    out.errors.push('今のランクと目標ランクを入れると計算します。');
+    return out;
+  }
+  if (!Number.isInteger(cur) || !Number.isInteger(target) || cur < 1 || target > R.MAX_RANK) {
+    out.errors.push(`ランクは 1〜${R.MAX_RANK} の整数で入れてください。`);
+    return out;
+  }
+  if (target <= cur) {
+    out.errors.push('目標ランクは今のランクより大きくしてください。');
+    return out;
+  }
+  const step = R.total(cur + 1) - R.total(cur); // 今のランクから次のランクまでに要る経験値
+  let earned = 0; // 今のランクの中ですでにためた分
+  if (left !== null) {
+    if (left > step || left < 1) {
+      out.errors.push(`「次のランクまで」はランク${cur}だと 1〜${fmtNum(step)} の間になります。数字を確かめてください。`);
+      return out;
+    }
+    earned = step - left;
+  }
+  out.cur = cur;
+  out.target = target;
+  out.need = R.total(target) - R.total(cur) - earned;
+  out.hasLeft = left !== null;
+
+  if (!exp) {
+    out.notes.push('1回で得られる経験値を入れると、周回数が出ます。');
+    return out;
+  }
+  out.runs = Math.ceil(out.need / exp);
+  if (!runSec) {
+    out.notes.push('1周の所要時間を入れると、かかる時間が出ます。');
+    return out;
+  }
+  out.totalSec = out.runs * runSec;
+  if (!daySec) {
+    out.notes.push('1日に遊ぶ時間を入れると、終わる日の目安が出ます。');
+    return out;
+  }
+  out.perDay = Math.floor(daySec / runSec);
+  if (!out.perDay) {
+    out.notes.push('1日に遊ぶ時間が1周の時間より短いので、終わる日を出せません。');
+    return out;
+  }
+  out.days = Math.ceil(out.runs / out.perDay);
+  const [y, m, d] = (rankStart || todayStr()).split('-').map(Number);
+  out.finish = new Date(y, m - 1, d + out.days - 1);
+  return out;
+}
+
+function rankResultHtml() {
+  const r = rankCalc(rankInput);
+  if (r.errors.length) return `<div class="card rank-result"><p class="muted">${esc(r.errors[0])}</p></div>`;
+  const rows = [
+    [`ランク${r.cur} → ${r.target}に必要な経験値`, `${fmtNum(r.need)}`],
+  ];
+  if (r.runs) rows.push(['必要な周回数', `${fmtNum(r.runs)} 周`]);
+  if (r.totalSec) rows.push(['かかる時間（合計）', `約 ${fmtDuration(r.totalSec)}`]);
+  if (r.perDay) rows.push(['1日にできる周回', `${fmtNum(r.perDay)} 周`]);
+  return `
+      <div class="card rank-result">
+        ${r.finish ? `
+        <p class="rank-finish-label">毎日続けたら終わる日の目安</p>
+        <p class="rank-finish"><b>${esc(fmtDay(r.finish))}</b><small>${r.days === 1 ? '始めた日のうちに終わります' : `${fmtNum(r.days)}日目`}</small></p>` : ''}
+        <dl class="rank-rows">
+          ${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
+        </dl>
+        ${r.notes.map((n) => `<p class="muted">${esc(n)}</p>`).join('')}
+        ${r.hasLeft ? '' : '<p class="muted small">「次のランクまで」が空なので、今のランクになったばかりとして計算しています。</p>'}
+      </div>`;
+}
+
+function rankField(key, label, attrs = '') {
+  return `<label class="field"><span>${label}</span><input data-rank="${key}" data-fk="rank-${key}" type="number" inputmode="numeric" min="0" value="${esc(rankInput[key])}" ${attrs}></label>`;
+}
+function rankTimeField(label, k1, u1, k2, u2, max2) {
+  return `
+        <div class="field">
+          <span>${label}</span>
+          <div class="time-pair">
+            <label><input data-rank="${k1}" data-fk="rank-${k1}" type="number" inputmode="numeric" min="0" value="${esc(rankInput[k1])}" aria-label="${label}（${u1}）"><span>${u1}</span></label>
+            <label><input data-rank="${k2}" data-fk="rank-${k2}" type="number" inputmode="numeric" min="0" max="${max2}" value="${esc(rankInput[k2])}" aria-label="${label}（${u2}）"><span>${u2}</span></label>
+          </div>
+        </div>`;
+}
+
+function viewRank() {
+  return `
+    <section class="rank-view">
+      <h2>ランク計算</h2>
+      <p class="muted">目標のランクまで何周・何時間かかるか、毎日続けたらいつごろ終わるかの目安を出します。</p>
+      <div class="card">
+        <div class="field-row">
+          ${rankField('cur', '今のランク', `max="${RANK_DATA.MAX_RANK - 1}" placeholder="例：250"`)}
+          ${rankField('target', '目標ランク', `max="${RANK_DATA.MAX_RANK}" placeholder="例：300"`)}
+        </div>
+        ${rankField('left', '次のランクまでの経験値（任意）', 'placeholder="ランク画面の「次のランクまで」の数字"')}
+        <div class="field-row">
+          ${rankTimeField('1周の所要時間', 'runMin', '分', 'runSec', '秒', 59)}
+          ${rankField('exp', '1回で得られる経験値', 'placeholder="例：120000"')}
+        </div>
+        <div class="field-row">
+          ${rankTimeField('1日に遊ぶ時間', 'dayHour', '時間', 'dayMin', '分', 59)}
+          <label class="field"><span>始める日</span><input data-rank-start type="date" value="${esc(rankStart || todayStr())}"></label>
+        </div>
+      </div>
+      <div id="rankResult">${rankResultHtml()}</div>
+      <div class="card">
+        <h3 class="card-title">計算のしかた</h3>
+        <p class="muted">必要な経験値を1回の経験値で割り、端数は1周に切り上げています。終わる日は、1日に遊ぶ時間で回れる周回数（1周に満たない残り時間は数えない）を毎日続けたときの日付で、始める日を1日目として数えます。</p>
+        <p class="muted small">ランクごとの必要経験値は <a href="${esc(RANK_DATA.source)}" target="_blank" rel="noopener">Game8のランク表</a> の値に合わせています（ランク${RANK_DATA.MAX_RANK}まで）。入力した値はこの端末にだけ保存されます。</p>
+      </div>
+    </section>`;
+}
+
+function updateRankResult() {
+  const box = document.getElementById('rankResult');
+  if (box) box.innerHTML = rankResultHtml();
+}
+
 /* ---------- 画面：データ ---------- */
 
 function viewData() {
@@ -1178,6 +1356,7 @@ function render() {
     chars: viewChars,
     fruits: viewFruitPicker,
     progress: viewProgress,
+    rank: viewRank,
     data: viewData
   };
   const app = $('#app');
@@ -1968,6 +2147,18 @@ document.addEventListener('input', (e) => {
   }
   if (el.dataset.draft === 'name') {
     draft.name = el.value;
+    return;
+  }
+  // ランク計算の入力（再描画せず、結果の欄だけ書き換える）
+  if (el.dataset.rank) {
+    rankInput[el.dataset.rank] = el.value.slice(0, 12);
+    saveRankInput();
+    updateRankResult();
+    return;
+  }
+  if (el.dataset.rankStart !== undefined) {
+    rankStart = el.value === todayStr() ? '' : el.value;
+    updateRankResult();
     return;
   }
   // （この下の通常フィールドは入力中に再描画しないのでIMEは壊れない）
