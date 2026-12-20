@@ -1141,6 +1141,9 @@ a.wish { text-decoration: none; }
 .rank-rows dt { font-size: .88rem; color: var(--muted); }
 .rank-rows dd { margin: 0; font-weight: 800; font-variant-numeric: tabular-nums; text-align: right; }
 .rank-result p { margin: 0; }
+.rank-per { border-top: 1px solid var(--line); padding-top: 10px; display: grid; gap: 4px; }
+.rank-per-title { font-size: .8rem; font-weight: 700; color: var(--muted); }
+.rank-rows dt small, .rank-rows dd small { display: block; font-size: .75rem; font-weight: 400; color: var(--muted); }
 @media (max-width: 420px) {
   .rank-view .field-row { grid-template-columns: 1fr; gap: 0; }
 }

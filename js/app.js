@@ -1139,6 +1139,12 @@ function rankNum(v) {
   return Number.isFinite(n) && n >= 0 ? n : null;
 }
 function fmtDuration(sec) {
+  // 10分未満は秒まで出す（1ランクあたりの時間など、短い時間の目安用）
+  if (sec < 600) {
+    const t = Math.ceil(sec);
+    const ss = t % 60;
+    return Math.floor(t / 60) ? (ss ? `${Math.floor(t / 60)}分${ss}秒` : `${Math.floor(t / 60)}分`) : `${ss}秒`;
+  }
   const m = Math.ceil(sec / 60);
   const h = Math.floor(m / 60);
   const mm = m % 60;
@@ -1197,11 +1203,28 @@ function rankCalc(inp) {
     return out;
   }
   out.runs = Math.ceil(out.need / exp);
+  // 1ランク上げるのに要る周回数。今のランクと目標の手前、途中で1ランクあたりの経験値が変わる所を出す
+  const points = [cur];
+  [999, 1500, 2000, 2500].forEach((b) => { if (b > cur && b < target - 1) points.push(b); });
+  if (target - 1 > cur) points.push(target - 1);
+  out.perRank = [];
+  points.forEach((r) => {
+    const e = R.total(r + 1) - R.total(r);
+    const prev = out.perRank[out.perRank.length - 1];
+    if (prev && prev.exp === e) return; // 同じ経験値の区間はまとめる
+    out.perRank.push({ from: r, exp: e, runs: Math.ceil(e / exp) });
+  });
+  // 999より上は区間の中で1ランクあたりが同じなので「ランクA〜B」とまとめて見せる
+  out.perRank.forEach((p, i) => {
+    const end = i + 1 < out.perRank.length ? out.perRank[i + 1].from : target;
+    p.label = p.from >= 999 && end - p.from > 1 ? `ランク${p.from}〜${end}` : `ランク${p.from} → ${p.from + 1}`;
+  });
   if (!runSec) {
     out.notes.push('1周の所要時間を入れると、かかる時間が出ます。');
     return out;
   }
   out.totalSec = out.runs * runSec;
+  out.perRank.forEach((p) => { p.sec = p.runs * runSec; });
   if (!daySec) {
     out.notes.push('1日に遊ぶ時間を入れると、終わる日の目安が出ます。');
     return out;
@@ -1226,6 +1249,14 @@ function rankResultHtml() {
   if (r.runs) rows.push(['必要な周回数', `${fmtNum(r.runs)} 周`]);
   if (r.totalSec) rows.push(['かかる時間（合計）', `約 ${fmtDuration(r.totalSec)}`]);
   if (r.perDay) rows.push(['1日にできる周回', `${fmtNum(r.perDay)} 周`]);
+  const perRank = r.perRank && r.perRank.length ? `
+        <div class="rank-per">
+          <p class="rank-per-title">1ランク上げるのにかかる時間</p>
+          <dl class="rank-rows">
+            ${r.perRank.map((p) => `<div><dt>${esc(p.label)}<small>1ランク ${fmtNum(p.exp)}</small></dt><dd>${p.sec ? `約 ${esc(fmtDuration(p.sec))}<small>${fmtNum(p.runs)} 周</small>` : `${fmtNum(p.runs)} 周`}</dd></div>`).join('')}
+          </dl>
+          ${r.perRank.length > 1 ? '<p class="muted small">ランクが上がるほど1ランクに要る経験値が増えるので、今のランクと目標の手前（途中で大きく変わるランクがあればそこも）を出しています。</p>' : ''}
+        </div>` : '';
   return `
       <div class="card rank-result">
         ${r.finish ? `
@@ -1234,6 +1265,7 @@ function rankResultHtml() {
         <dl class="rank-rows">
           ${rows.map(([k, v]) => `<div><dt>${esc(k)}</dt><dd>${esc(v)}</dd></div>`).join('')}
         </dl>
+        ${perRank}
         ${r.notes.map((n) => `<p class="muted">${esc(n)}</p>`).join('')}
         ${r.hasLeft ? '' : '<p class="muted small">「次のランクまで」が空なので、今のランクになったばかりとして計算しています。</p>'}
       </div>`;
