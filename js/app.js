@@ -1277,7 +1277,7 @@ function viewRank() {
       <div class="card">
         <h3 class="card-title">計算のしかた</h3>
         <p class="muted">必要な経験値を1回の経験値で割り、端数は1周に切り上げています。終わる日は、1日に遊ぶ時間で回れる周回数（1周に満たない残り時間は数えない）を毎日続けたときの日付で、始める日を1日目として数えます。</p>
-        <p class="muted small">ランクごとの必要経験値は <a href="${esc(RANK_DATA.source)}" target="_blank" rel="noopener">Game8のランク表</a> の値に合わせています（ランク${RANK_DATA.MAX_RANK}まで）。入力した値はこの端末にだけ保存されます。</p>
+        <p class="muted small">ランクごとの必要経験値は、ランク2000までは <a href="${esc(RANK_DATA.source)}" target="_blank" rel="noopener">Game8のランク表</a>、2001〜${RANK_DATA.MAX_RANK}は <a href="${esc(RANK_DATA.source2)}" target="_blank" rel="noopener">モンスト攻略のこの記事</a> の値に合わせています。入力した値はこの端末にだけ保存されます。</p>
       </div>
     </section>`;
 }
