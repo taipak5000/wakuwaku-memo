@@ -79,6 +79,9 @@ function normalize(raw) {
       count: Math.min(99, Math.max(1, Math.floor(Number(c.count)) || 1)), // 持っている数
       done: !!c.done, // 厳選完了
       doneAt: Number(c.doneAt) || 0,
+      // 後回し（今すぐ厳選しなくていいキャラ）。厳選完了のキャラは後回しにしない
+      later: !!c.later && !c.done,
+      laterAt: Number(c.laterAt) || 0,
       // キャラで狙う実
       plans: (Array.isArray(c.plans) ? c.plans : []).slice(0, 4).map(cleanPlan)
     }));
@@ -273,6 +276,12 @@ function setUiBankOpen(v) {
   uiBankOpen = v;
   saveUi({ bankOpen: v });
 }
+// キャラ画面の「後回し」を開いているか（初期は閉じる）
+let uiLaterOpen = loadUi().laterOpen === true;
+function setUiLaterOpen(v) {
+  uiLaterOpen = v;
+  saveUi({ laterOpen: v });
+}
 let bankScrollPending = false; // 描画後にバンクの位置までスクロールする
 function lastExportAt() {
   try { return Number(localStorage.getItem(EXPORT_KEY)) || 0; } catch (e) { return 0; }
@@ -397,6 +406,7 @@ async function moveAllFromBank(c) {
   c.plans = c.plans.filter((p) => p.fruitId);
   c.done = true;
   c.doneAt = Date.now();
+  c.later = false;
   save();
   render();
   toast(`${c.name}にバンクの実を${now.length}つ移して、厳選完了にしました`, () => {
@@ -556,7 +566,7 @@ let charFilter = 'all';
 
 // 追加フォームの入力中の内容（再描画しても消えないように持っておく）
 // 実は「まとめて選ぶ」シートで選んだものだけを rows に入れる（空の枠は作らない）
-const newDraft = () => ({ name: '', rows: [] });
+const newDraft = () => ({ name: '', rows: [], later: false });
 let draft = newDraft();
 
 function addForm() {
@@ -580,6 +590,7 @@ function addForm() {
         ? `<button type="button" class="btn add-plan draft-pick" data-action="draft-pick">＋ ほしい実を選ぶ（まとめて選べます）</button>` : ''}
       <div class="draft-foot">
         <span class="muted small">${draft.rows.length ? `実 ${draft.rows.length} / ${MAX_CHAR_PLANS}` : '実はあとからでも追加できます'}</span>
+        <label class="draft-later"><input type="checkbox" data-draft="later"${draft.later ? ' checked' : ''}>後回しで追加</label>
         <a class="draft-setting" href="#/fruits">一覧に出す実を選ぶ</a>
       </div>
     </form>`;
@@ -646,6 +657,53 @@ function doneFruits(c) {
     `<span class="wish status-done">${esc(fruitById(p.fruitId).short)}${p.current ? `<small>${esc(p.current)}</small>` : ''}</span>`).join('')}</div>`;
 }
 
+// 後回しのキャラ（今すぐ厳選しなくていいキャラ）をまとめる折りたたみ。
+// 厳選中の一覧からは外し、閉じていても件数と「＋ 登録」は見える。検索・実の絞り込み中は合うキャラがいれば開く
+function laterSection(inAccount, laterAll, laterShown, q, pickedFruit) {
+  if (!inAccount.some((c) => !c.done)) return '';
+  const filtering = !!q || !!pickedFruit;
+  const forced = filtering && laterShown.length > 0;
+  const open = uiLaterOpen || forced;
+  const list = filtering ? laterShown : laterAll;
+  const meta = laterAll.length
+    ? `${laterAll.length} 体${filtering ? `（${laterShown.length ? `${laterShown.length} 体が条件に合う` : '条件に合うキャラなし'}）` : ''}`
+    : 'まだいません';
+  const acct = charFilter !== 'all';
+  const item = (c) => {
+    const rest = c.plans.filter((p) => p.fruitId && p.status !== 'done' && fruitById(p.fruitId));
+    return `
+      <li class="later-item">
+        <div class="later-main">
+          <a class="plain" href="#/char/${esc(c.id)}"><b>${esc(c.name)}</b></a>
+          ${c.accountId && !acct ? `<span class="badge account">${esc(accountName(c.accountId))}</span>` : ''}
+          ${bankPlanFor(c) ? '<span class="badge in-bank">バンクで完了できます</span>' : ''}
+          <span class="later-rest">${rest.length ? `残りの実 ${rest.length}` : c.plans.some((p) => p.fruitId) ? '残りの実なし' : '狙う実なし'}</span>
+          ${rest.length ? `<div class="wish-list later-wish">${rest.map((p) =>
+            `<span class="wish status-${esc(p.status)}${charFruit && p.fruitId === charFruit ? ' is-match' : ''}">${esc(fruitById(p.fruitId).short)}</span>`).join('')}</div>` : ''}
+        </div>
+        <div class="later-actions">
+          <button type="button" class="btn later-back" data-action="later-off" data-id="${esc(c.id)}">通常に戻す</button>
+          <button class="icon-btn danger" data-action="delete-char" data-id="${esc(c.id)}" aria-label="${esc(c.name)}を削除">🗑</button>
+        </div>
+      </li>`;
+  };
+  return `
+    <div class="card bank-card later-card${open ? ' is-open' : ''}" id="later-section">
+      <div class="bank-card-head">
+        <button type="button" class="done-fold bank-fold${open ? ' is-open' : ''}" data-action="later-fold" aria-expanded="${open}" aria-controls="later-body"${forced ? ' disabled' : ''}>
+          <span class="done-fold-arrow" aria-hidden="true">▸</span>
+          <span class="bank-fold-text"><b>後回し</b><small>${meta}</small></span>
+        </button>
+        <button type="button" class="btn bank-add later-add" data-action="later-pick">＋ 登録</button>
+      </div>
+      ${open ? `
+      <div id="later-body" class="bank-body">
+        ${list.length ? `<ul class="later-list">${list.map(item).join('')}</ul>`
+          : `<p class="muted small">今すぐ厳選しなくていいキャラをここに分けておけます。「＋ 登録」でまとめて選ぶか、各キャラの「後回し」ボタンで移せます。後回しのキャラは「厳選中」「残りの実」の数に入りません。</p>`}
+      </div>` : ''}
+    </div>`;
+}
+
 function viewChars() {
   if (charFilter !== 'all' && charFilter !== '' && !accountById(charFilter)) charFilter = 'all';
   const order = { doing: 0, todo: 1, compromise: 2, done: 3 };
@@ -664,7 +722,7 @@ function viewChars() {
   if (charFruit && !fruitById(charFruit)) charFruit = '';
   const fruitCounts = new Map();
   for (const c of inAccount) {
-    if (c.done) continue;
+    if (c.done || c.later) continue;
     const seen = new Set();
     for (const p of c.plans) {
       if (!p.fruitId || p.status === 'done' || seen.has(p.fruitId) || !fruitById(p.fruitId)) continue;
@@ -686,6 +744,8 @@ function viewChars() {
   }
   const chipsHidden = fruitChips.length - chipsShown.length;
   const fruitHas = (c) => !charFruit || (!c.done && c.plans.some((p) => p.fruitId === charFruit && p.status !== 'done'));
+  const laterAll = inAccount.filter((c) => !c.done && c.later)
+    .sort((x, y) => (y.laterAt - x.laterAt) || x.name.localeCompare(y.name, 'ja'));
   const pickedFruit = charFruit ? fruitById(charFruit) : null;
 
   // ---- 検索（キャラ名・実の名前） ----
@@ -700,9 +760,11 @@ function viewChars() {
   };
 
   // ---- サマリー（検索前の、アカウント内の数字） ----
-  const openAll = inAccount.filter((c) => !c.done);
+  // 後回しのキャラは「厳選中」「残りの実」に数えない（バンクで完了できるかは後回しでも数える）
+  const openAll = inAccount.filter((c) => !c.done && !c.later);
   const remainCount = openAll.reduce((n, c) => n + (rowsOf.get(c.id) || []).filter((r) => r.p.status !== 'done').length, 0);
-  const bankReady = openAll.filter((c) => bankPlanFor(c));
+  const bankReady = inAccount.filter((c) => !c.done && bankPlanFor(c));
+  const laterShown = laterAll.filter((c) => matches(c) && fruitHas(c));
 
   const doneCharsAll = inAccount.filter((c) => c.done).sort((x, y) => y.doneAt - x.doneAt);
   const doneChars = charFruit ? [] : doneCharsAll.filter(matches);
@@ -717,7 +779,7 @@ function viewChars() {
       || x.c.name.localeCompare(y.c.name, 'ja'));
     return arr;
   };
-  const groups = sortGroups(inAccount.filter((c) => !c.done)
+  const groups = sortGroups(inAccount.filter((c) => !c.done && !c.later)
     .map((c) => ({ c, rows: (rowsOf.get(c.id) || []).sort((x, y) => order[x.p.status] - order[y.p.status]) }))
     .sort((x, y) => {
       const dx = x.rows.some((r) => r.p.status === 'doing') ? 0 : 1;
@@ -745,6 +807,7 @@ function viewChars() {
       <div class="card-actions">
         ${c.plans.filter((p) => p.fruitId).length < MAX_CHAR_PLANS
           ? `<button class="btn add-plan" data-action="pick-cplan" data-id="${esc(c.id)}">＋ 狙う実を追加</button>` : ''}
+        <button class="btn ghost later-btn" data-action="later-on" data-id="${esc(c.id)}" title="今すぐ厳選しないキャラとして下にまとめる">後回し</button>
         <button class="btn done-btn" data-action="complete-char" data-id="${esc(c.id)}">✓ 厳選完了</button>
       </div>
     </article>` : `
@@ -762,6 +825,7 @@ function viewChars() {
       <div class="card-actions">
         ${c.plans.filter((p) => p.fruitId).length < MAX_CHAR_PLANS
           ? `<button class="btn add-plan" data-action="pick-cplan" data-id="${esc(c.id)}">＋ 狙う実を追加</button>` : ''}
+        <button class="btn ghost later-btn" data-action="later-on" data-id="${esc(c.id)}" title="今すぐ厳選しないキャラとして下にまとめる">後回し</button>
         <button class="btn done-btn" data-action="complete-char" data-id="${esc(c.id)}">✓ 厳選完了</button>
       </div>
     </article>`;
@@ -826,8 +890,8 @@ function viewChars() {
           ${chipsHidden ? `<button type="button" class="ff-more" data-action="char-fruit-more" aria-expanded="false">ほか ${chipsHidden} 種 ▾</button>`
             : chipsFolded ? '<button type="button" class="ff-more" data-action="char-fruit-more" aria-expanded="true">たたむ ▴</button>' : ''}
         </div>` : ''}
-        ${pickedFruit ? `<p class="muted small">「${esc(pickedFruit.short)}」がまだ残っているキャラ：${groups.length} 体${q ? '（検索とあわせて絞り込み中）' : ''}</p>`
-          : q ? `<p class="muted small">「${esc(charQuery)}」：厳選中 ${groups.length} 体・完了 ${doneChars.length} 体が見つかりました</p>` : ''}
+        ${pickedFruit ? `<p class="muted small">「${esc(pickedFruit.short)}」がまだ残っているキャラ：${groups.length} 体${laterShown.length ? `（ほかに後回し ${laterShown.length} 体）` : ''}${q ? '（検索とあわせて絞り込み中）' : ''}</p>`
+          : q ? `<p class="muted small">「${esc(charQuery)}」：厳選中 ${groups.length} 体${laterShown.length ? `・後回し ${laterShown.length} 体` : ''}・完了 ${doneChars.length} 体が見つかりました</p>` : ''}
       </div>` : '';
 
   return `
@@ -856,10 +920,13 @@ function viewChars() {
           <div class="stack">${others.map(card).join('')}</div>` : ''}`
         : pickedFruit ? `<p class="muted">「${esc(pickedFruit.short)}」が残っているキャラはいません。<button type="button" class="btn ghost ff-reset" data-action="char-fruit" data-value="">絞り込みを外す</button></p>`
         : q ? '<p class="muted">検索に合う厳選中のキャラはいません。</p>'
+        : laterAll.length ? '<p class="muted">いま厳選中のキャラはいません。後回しにしたキャラは下の「後回し」にあります。</p>'
         : doneCharsAll.length ? '<p class="muted">厳選中のキャラはいません。</p>'
         : state.characters.length
           ? '<p class="muted">このアカウントのキャラはまだいません。</p>'
           : emptyBox('キャラ名を入れて追加し、厳選したい実を選んでいきます。種族などの情報は要りません。')}
+
+      ${laterSection(inAccount, laterAll, laterShown, q, pickedFruit)}
 
       ${doneChars.length ? (() => {
         // 検索中は、見つかった完了キャラが隠れないよう閉じていても開いて出す
@@ -911,6 +978,7 @@ function viewChar(id) {
           ${starButton(c)}
           <input class="name-input" data-char-field="name" data-id="${esc(c.id)}" value="${esc(c.name)}" maxlength="40" aria-label="キャラ名">
         </div>
+        ${c.later && !c.done ? '<p class="later-note">後回しにしているキャラです。キャラ一覧では下の「後回し」にまとめています。</p>' : ''}
         ${state.accounts.length ? `
         <label class="field">
           <span>アカウント</span>
@@ -927,7 +995,10 @@ function viewChar(id) {
       <div class="row-actions">
         ${c.done
           ? `<button class="btn" data-action="reopen-char" data-id="${esc(c.id)}">厳選に戻す</button>`
-          : `<button class="btn done-btn" data-action="complete-char" data-id="${esc(c.id)}">✓ 厳選完了</button>`}
+          : `<button class="btn done-btn" data-action="complete-char" data-id="${esc(c.id)}">✓ 厳選完了</button>
+          ${c.later
+            ? `<button class="btn later-back" data-action="later-off" data-id="${esc(c.id)}">後回しをやめて通常に戻す</button>`
+            : `<button class="btn ghost later-btn" data-action="later-on" data-id="${esc(c.id)}">後回しにする</button>`}`}
         <button class="btn danger" data-action="delete-char" data-id="${esc(c.id)}">このキャラを削除する</button>
       </div>
     </section>`;
@@ -1641,6 +1712,86 @@ function fillPlans(list, fruitIds, target, make) {
   }
 }
 
+/* ---------- 後回し ---------- */
+
+// キャラを後回しにする（on）／通常に戻す（off）。取り消せるようにする
+function setLater(list, on) {
+  const targets = list.filter((c) => c && !c.done && !!c.later !== on);
+  if (!targets.length) return;
+  const before = JSON.stringify(state);
+  const t = Date.now();
+  for (const c of targets) {
+    c.later = on;
+    c.laterAt = on ? t : 0;
+  }
+  save();
+  render();
+  const who = targets.length === 1 ? targets[0].name : `${targets.length}体`;
+  toast(on ? `${who}を後回しにしました` : `${who}を通常に戻しました`, () => {
+    state = normalize(JSON.parse(before));
+    save();
+    render();
+  });
+}
+
+let laterPicker = null; // { picked: Set<キャラID>, query }
+
+// 後回しにできるキャラ（絞り込み中のアカウントの、厳選中で後回しでないキャラ）
+function laterCandidates() {
+  return state.characters
+    .filter((c) => !c.done && !c.later && (charFilter === 'all' || c.accountId === charFilter))
+    .sort((x, y) => x.name.localeCompare(y.name, 'ja'));
+}
+
+function openLaterPicker() {
+  laterPicker = { picked: new Set(), query: '' };
+  const search = $('#laterSearch');
+  search.value = '';
+  search.hidden = laterCandidates().length <= 8;
+  renderLaterPicker();
+  $('#laterDialog').showModal();
+}
+
+function renderLaterPicker() {
+  if (!laterPicker) return;
+  const all = laterCandidates();
+  const q = laterPicker.query.trim().toLowerCase();
+  const list = q ? all.filter((c) => c.name.toLowerCase().includes(q)) : all;
+  const rest = (c) => c.plans.filter((p) => p.fruitId && p.status !== 'done' && fruitById(p.fruitId)).length;
+  $('#laterNote').textContent = all.length
+    ? '今すぐ厳選しなくていいキャラをタップして選びます。後回しにしたキャラは、キャラ画面の下の「後回し」にまとまります。'
+    : '後回しにできる厳選中のキャラがいません。';
+  $('#laterBody').innerHTML = list.length
+    ? list.map((c) => {
+      const on = laterPicker.picked.has(c.id);
+      return `<button type="button" class="pick later-pick${on ? ' on' : ''}" data-action="later-toggle" data-id="${esc(c.id)}" aria-pressed="${on}">${on ? '<b>✓</b>' : ''}${esc(c.name)}${state.accounts.length && charFilter === 'all' ? `<small>${esc(accountName(c.accountId))}</small>` : ''}<small>残り${rest(c)}</small></button>`;
+    }).join('')
+    : (all.length ? '<p class="muted">検索に合うキャラはいません。</p>' : '');
+  // 選んだあとで検索を変えても、選んだキャラは数に入れる（いなくなったキャラは外す）
+  for (const id of [...laterPicker.picked]) if (!all.some((c) => c.id === id)) laterPicker.picked.delete(id);
+  const n = laterPicker.picked.size;
+  const ok = $('#laterOk');
+  ok.textContent = n ? `${n}体を後回しにする` : '後回しにする';
+  ok.disabled = !n;
+}
+
+$('#laterSearch').addEventListener('input', (e) => {
+  if (!laterPicker) return;
+  laterPicker.query = e.target.value;
+  renderLaterPicker();
+});
+
+$('#laterForm').addEventListener('submit', (e) => {
+  e.preventDefault();
+  if (!laterPicker?.picked.size) return;
+  const ids = [...laterPicker.picked];
+  laterPicker = null;
+  closeSheet($('#laterDialog'));
+  setLater(ids.map(charById), true);
+});
+
+$('#laterDialog').addEventListener('close', () => { laterPicker = null; });
+
 /* ---------- 画面内の確認・入力（confirm / prompt の代わり） ---------- */
 
 let askResolve = null;
@@ -1706,6 +1857,7 @@ function setFruitsHidden(ids, hidden) {
 function completeChar(c) {
   c.done = true;
   c.doneAt = Date.now();
+  c.later = false;
   // 目標に届いた扱いにする（今の等級が空・目標より下なら目標にそろえる）
   for (const p of c.plans) {
     if (!p.fruitId) continue;
@@ -1715,10 +1867,10 @@ function completeChar(c) {
   c.plans = c.plans.filter((p) => p.fruitId);
 }
 
-function addChar(name, plans = []) {
+function addChar(name, plans = [], later = false) {
   const c = {
     id: uid(), name: name.slice(0, 40), race: '', hit: '', type: '', memo: '', element: '', count: 1,
-    accountId: defaultAccount(), priority: false, plans
+    accountId: defaultAccount(), priority: false, later: !!later, laterAt: later ? Date.now() : 0, plans
   };
   state.characters.push(c);
   save();
@@ -1866,6 +2018,30 @@ const actions = {
     save();
     render();
     toast(`${c.name}を厳選中に戻しました`);
+  },
+  'later-on'(el) {
+    const c = charById(el.dataset.id);
+    if (!c || c.done) return;
+    setLater([c], true);
+  },
+  'later-off'(el) {
+    const c = charById(el.dataset.id);
+    if (!c) return;
+    setLater([c], false);
+  },
+  'later-fold'() {
+    setUiLaterOpen(!uiLaterOpen);
+    render();
+  },
+  'later-pick'() {
+    openLaterPicker();
+  },
+  'later-toggle'(el) {
+    if (!laterPicker) return;
+    const id = el.dataset.id;
+    if (laterPicker.picked.has(id)) laterPicker.picked.delete(id);
+    else laterPicker.picked.add(id);
+    renderLaterPicker();
   },
   'toggle-priority'(el) {
     const c = charById(el.dataset.id);
@@ -2127,6 +2303,10 @@ document.addEventListener('change', (e) => {
     return;
   }
 
+  if (el.dataset.draft === 'later') {
+    draft.later = el.checked;
+    return;
+  }
   if (el.dataset.draft && el.dataset.draft !== 'name') {
     const row = draft.rows[Number(el.dataset.n)];
     if (row) row[el.dataset.draft] = el.value;
@@ -2221,11 +2401,13 @@ document.addEventListener('submit', (e) => {
   if (!name) return;
   const picked = draft.rows.filter((r) => r.fruitId)
     .map((r) => ({ ...emptyPlan(), fruitId: r.fruitId, target: r.target }));
-  const c = addChar(name, picked);
+  const later = draft.later;
+  const c = addChar(name, picked, later);
   draft = newDraft();
   render();
   $('[data-form="add-char"] input[name="name"]')?.focus();
-  toast(picked.length ? `${c.name}を追加しました（実 ${picked.length} つ）` : `${c.name}を追加しました`);
+  const tail = later ? '・後回し' : '';
+  toast(picked.length ? `${c.name}を追加しました（実 ${picked.length} つ${tail}）` : `${c.name}を追加しました${later ? '（後回し）' : ''}`);
 });
 
 // ダイアログの外側（背景）をタップしたら閉じる

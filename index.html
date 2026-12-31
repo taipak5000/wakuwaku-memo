@@ -133,6 +133,20 @@
     </form>
   </dialog>
 
+  <!-- 後回しにするキャラをまとめて選ぶ -->
+  <dialog id="laterDialog" class="sheet">
+    <form method="dialog" id="laterForm">
+      <h2>後回しにするキャラを選ぶ</h2>
+      <p id="laterNote" class="muted small"></p>
+      <input type="search" class="search-input later-search" id="laterSearch" placeholder="キャラ名で検索" aria-label="キャラ名で検索" autocomplete="off">
+      <div id="laterBody" class="pick-list later-pick-list"></div>
+      <div class="dialog-actions">
+        <button type="button" class="btn ghost" data-action="close-dialog">やめる</button>
+        <button type="submit" class="btn primary" id="laterOk">後回しにする</button>
+      </div>
+    </form>
+  </dialog>
+
   <datalist id="raceList"></datalist>
   <div id="toast" class="toast" role="status" aria-live="polite"></div>
 

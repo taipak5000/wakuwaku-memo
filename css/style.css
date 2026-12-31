@@ -1147,3 +1147,30 @@ a.wish { text-decoration: none; }
 @media (max-width: 420px) {
   .rank-view .field-row { grid-template-columns: 1fr; gap: 0; }
 }
+
+/* ---------- 後回し（今すぐ厳選しなくていいキャラ） ---------- */
+.later-card { scroll-margin-top: 72px; margin-top: 16px; }
+.later-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 6px; }
+.later-item {
+  display: flex; align-items: center; gap: 8px;
+  padding: 8px 10px; border-radius: 12px; background: var(--surface-2);
+}
+.later-main { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; }
+.later-rest { font-size: .8rem; font-weight: 700; color: var(--muted); }
+.later-wish { width: 100%; margin: 4px 0 0; }
+.later-wish .wish { font-size: .76rem; padding: 2px 8px; }
+.later-actions { flex: none; display: flex; align-items: center; gap: 4px; }
+.btn.later-back { min-height: 34px; padding: 4px 10px; font-size: .85rem; background: var(--primary-soft); color: var(--primary-text); }
+.card-actions .later-btn { color: var(--muted); }
+.later-note { margin: 8px 0 0; font-size: .85rem; font-weight: 700; color: var(--muted); }
+.draft-foot { flex-wrap: wrap; }
+.draft-later { display: inline-flex; align-items: center; gap: 6px; font-size: .82rem; font-weight: 700; color: var(--muted); cursor: pointer; }
+.draft-later input { width: 18px; height: 18px; min-height: 18px; margin: 0; padding: 0; accent-color: var(--primary); }
+#laterNote { margin: -8px 0 10px; }
+.later-search { margin-bottom: 10px; }
+.later-pick-list { margin-bottom: 12px; max-height: 50vh; overflow-y: auto; }
+button.pick.later-pick small { font-size: .72rem; font-weight: 600; opacity: .75; }
+@media (max-width: 420px) {
+  .later-item { flex-wrap: wrap; }
+  .later-actions { width: 100%; justify-content: flex-end; }
+}
